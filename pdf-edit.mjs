@@ -5,7 +5,7 @@ function pointTransform([x, y], matrix) {
   return [x * matrix[0] + y * matrix[2] + matrix[4], x * matrix[1] + y * matrix[3] + matrix[5]]
 }
 
-function readSpans(page) {
+function readSpans(page, geometry = true) {
   const structured = page.toStructuredText("preserve-whitespace")
   const spans = []
   let run
@@ -18,12 +18,13 @@ function readSpans(page) {
     onChar(char, origin, font, size, quad, color) {
       const signature = [font.getName(), size, ...color].join("|")
       if (run && run.signature !== signature) finish()
-      if (!run) run = { text: "", signature, font, size, color, origin, quads: [] }
+      if (!run) run = geometry ? { text: "", signature, font, size, color, origin, quads: [] } : { text: "", signature }
       run.text += char === "\u00a0" ? " " : char
-      run.quads.push(quad)
+      if (geometry) run.quads.push(quad)
     },
     endLine: finish
   })
+  if (!geometry) return { structured, spans }
   for (const run of spans) {
     const points = run.quads.flatMap(quad => [[quad[0], quad[1]], [quad[2], quad[3]], [quad[4], quad[5]], [quad[6], quad[7]]])
     run.rect = [Math.min(...points.map(p => p[0])), Math.min(...points.map(p => p[1])), Math.max(...points.map(p => p[0])), Math.max(...points.map(p => p[1]))]
@@ -54,6 +55,21 @@ export function extract(bytes, index, ocr = []) {
   page.destroy()
   document.destroy()
   return result
+}
+
+// Version comparison needs text only. Reuse one MuPDF document for all pages.
+export function extractComparisonPages(bytes, pageCount, limit = 200) {
+  const document = new mupdf.PDFDocument(bytes)
+  try {
+    return Array.from({ length: Math.min(pageCount, document.countPages(), limit) }, (_, index) => {
+      const page = document.loadPage(index)
+      try {
+        const { structured, spans } = readSpans(page, false)
+        try { return "Page " + (index + 1) + "\n" + spans.map(span => span.text).join("\n") }
+        finally { structured.destroy() }
+      } finally { page.destroy() }
+    }).join("\n\n")
+  } finally { document.destroy() }
 }
 
 export function replace(bytes, index, spanId, before, value, ocrRun, fontName, layout = {}) {

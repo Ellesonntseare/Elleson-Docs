@@ -5,7 +5,7 @@ import { PDFDocument, StandardFonts, rgb, degrees } from "pdf-lib"
 import { protectPdf } from "./pdf-protection.mjs"
 import { decoratePdf, documentInfo, needsPassword, unlockPdf, redactPdf, extractImages } from "./document-extras.mjs"
 import { unzipSync, zipSync, strFromU8, strToU8 } from "fflate"
-import { extract, replace, organize, scanImage, imageInfo } from "./pdf-edit.mjs"
+import { extract, extractComparisonPages, replace, organize, scanImage, imageInfo } from "./pdf-edit.mjs"
 import { applyFormatting, ensureListParts, insertTable, insertImage, validFormat, changeWordInk, validInkPosition, changeWordInkBatch } from "./word-format.mjs"
 import { diffChars } from "diff"
 import { editWord } from "./word-tools.mjs"
@@ -232,7 +232,7 @@ export async function install() {
           if (/\.pdf$/i.test(saved.filename)) {
             const pdf = await PDFDocument.load(saved.bytes), count = pdf.getPageCount()
             const fields = pdf.getForm().getFields().map(field => field.getName() + ": " + (field.getText?.() ?? field.isChecked?.() ?? field.getSelected?.()?.join(", ") ?? ""))
-            results.push({ filename: saved.filename, pages: count, limited: count > 200, text: Array.from({ length: Math.min(count, 200) }, (_, index) => "Page " + (index + 1) + "\n" + extract(saved.bytes, index).map(span => span.text).join("\n")).join("\n\n") + "\n" + fields.join("\n") })
+            results.push({ filename: saved.filename, pages: count, limited: count > 200, text: extractComparisonPages(saved.bytes, count) + "\n" + fields.join("\n") })
           } else {
             const xml = new DOMParser().parseFromString(strFromU8(unzipSync(saved.bytes)["word/document.xml"]), "application/xml")
             results.push({ filename: saved.filename, text: Array.from(xml.getElementsByTagNameNS(xml.documentElement.namespaceURI, "p"), p => p.textContent).join("\n") })

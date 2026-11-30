@@ -261,8 +261,7 @@ async function start(port = 0, recoveryDirectory, onRestore) {
       if (/\.pdf$/i.test(saved.filename)) {
         const engine = await import("./pdf-edit.mjs"), pdf = await PDFDocument.load(saved.bytes)
         const count = pdf.getPageCount()
-        results.push({ filename: saved.filename, pages: count, limited: count > 200, text: Array.from({ length: Math.min(count, 200) }, (_, index) =>
-          "Page " + (index + 1) + "\n" + engine.extract(saved.bytes, index).map(span => span.text).join("\n")).join("\n\n") + "\n" + pdf.getForm().getFields().map(field => field.getName() + ": " + (field instanceof PDFTextField ? field.getText() || "" : field instanceof PDFCheckBox ? field.isChecked() : field instanceof PDFDropdown ? field.getSelected().join(", ") : "")).join("\n") })
+        results.push({ filename: saved.filename, pages: count, limited: count > 200, text: engine.extractComparisonPages(saved.bytes, count) + "\n" + pdf.getForm().getFields().map(field => field.getName() + ": " + (field instanceof PDFTextField ? field.getText() || "" : field instanceof PDFCheckBox ? field.isChecked() : field instanceof PDFDropdown ? field.getSelected().join(", ") : "")).join("\n") })
       } else results.push({ filename: saved.filename, text: (await readWord(saved.bytes, path.extname(saved.filename).slice(1))).lines.map(line => line.text).join("\n") })
     }
     response.json(results)
@@ -383,7 +382,9 @@ async function start(port = 0, recoveryDirectory, onRestore) {
     wordLayouts.clear();wordLayouts.set(document.id,request.body);response.sendStatus(204)
   })
   web.post("/api/handoff", (request, response) => {
-    if (!document) return response.sendStatus(409)
+    if (!document || (Object.hasOwn(request.body ?? {}, "document") && request.body.document !== document.id)) {
+      return response.status(409).json({ error: "The active document changed. Return to the intended document and try again." })
+    }
     if (!["pc", "phone"].includes(request.body.target)) return response.sendStatus(400)
     handoff = { id: token(), document: document.id, target: request.body.target, page: Math.max(1, Math.min(document.pages || 1, Number(request.body.page) || 1)), zoom: Math.max(.25, Math.min(4, Number(request.body.zoom) || 1)), standalone: request.body.standalone === true }
     revision++

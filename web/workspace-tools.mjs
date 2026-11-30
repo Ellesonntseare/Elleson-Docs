@@ -7,6 +7,11 @@ export function installTools(app) {
   const $ = id => document.getElementById(id)
   const on = (id, event, handler) => $(id).addEventListener(event, (...args) => Promise.resolve(handler(...args)).catch(app.fail))
   const local = location.hostname === "appassets.androidplatform.net"
+  const requireTarget = id => {
+    const current = app.get().current
+    if (!id || current?.id !== id) throw new Error("The active document changed. Return to the intended document and try again.")
+    return current
+  }
   on("new-document", "click", () => $("new-dialog").showModal())
   on("new-cancel", "click", () => $("new-dialog").close())
   on("new-form", "submit", async event => {
@@ -22,7 +27,9 @@ export function installTools(app) {
   for (const id of ["save-original", "save-as", "share-as", "rename-document", "handoff", "print"]) $("history-actions").append($(id))
   on("save-as", "click", async () => {
     const state = app.get(); if (!state.current) { app.status("Open or create a document first."); return }
-    await app.ensureSynced()
+    document.activeElement?.blur()
+    await app.ensureSynced(state.current.id)
+    requireTarget(state.current.id)
     if (window.desktopDocs) { const saved = await window.desktopDocs.save(state.current.id, { saveAs: true }); if (saved) { app.invalidate(); await app.refresh(); app.status("Copy saved") } else app.status("Save cancelled") }
     else $("save").click()
   })
@@ -49,11 +56,6 @@ export function installTools(app) {
   for (const item of extraActions) item.element.before(item.marker)
   const arrangeActions = () => { if (document.body.classList.contains("compact-menus")) return; for (const item of extraActions) { if (compact.matches) $("history-actions").append(item.element); else item.marker.after(item.element) } }
   compact.addEventListener("change", arrangeActions); arrangeActions()
-  const welcomeActions = document.createElement("div"); welcomeActions.className = "welcome-actions"
-  for (const [label, id] of [["New document", "new-document"], ["Scan document", "scan"], ["Convert files", "convert-files"], ["Recent documents", "library"]]) {
-    const button = document.createElement("button"); button.textContent = label; button.onclick = () => $(id).click(); welcomeActions.append(button)
-  }
-  $("welcome").append(welcomeActions)
   document.addEventListener("keydown", event => {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") { event.preventDefault(); $(event.shiftKey ? "save" : "save-original").click() }
   })
@@ -92,13 +94,40 @@ export function installTools(app) {
   const crop=document.createElement('div');crop.id='scan-crop';crop.innerHTML='<img alt="Original photo — drag corners to crop"><div class="crop-handles"></div>'
   $('scan-preview').before(crop)
   let cropUrl
-  let replacingScan=false
-  const retake=document.createElement('button');retake.textContent='Retake or replace this page';retake.onclick=()=>{replacingScan=true;$('scan-file').value='';$('scan-file').click()};$('scan-add').after(retake)
+  const retakeFile = document.createElement("input")
+  retakeFile.type = "file"; retakeFile.accept = "image/*"; retakeFile.hidden = true
+  retakeFile.setAttribute("capture", "environment")
+  let retakeTarget
+  const retake = document.createElement("button")
+  retake.textContent = "Retake or replace this page"
+  retake.onclick = () => {
+    retakeTarget = scans[scanIndex]
+    retakeFile.value = ""
+    retakeFile.click()
+  }
+  retakeFile.onchange = async () => {
+    const file = retakeFile.files[0], target = retakeTarget
+    retakeTarget = null
+    if (!file || !target) return
+    try { await addScanFile(file, target) }
+    catch (error) { app.fail(error) }
+    finally { retakeFile.value = "" }
+  }
+  $("scan-add").after(retake, retakeFile)
   const importScans=document.createElement('input');importScans.type='file';importScans.accept='image/*';importScans.multiple=true;importScans.hidden=true;const importButton=document.createElement('button');importButton.textContent='Add photos from gallery';importButton.onclick=()=>importScans.click();importScans.onchange=async()=>{try{saveScanSettings();for(const file of importScans.files)await addScanFile(file)}catch(error){app.fail(error)}finally{importScans.value=''}};$('scan-add').after(importButton,importScans)
   const scanQuality=document.createElement('p');scanQuality.setAttribute('role','status');$('scan-preview').after(scanQuality)
-  async function checkPhoto(file){
-    const bitmap=await createImageBitmap(file),canvas=document.createElement('canvas');canvas.width=200;canvas.height=Math.max(20,Math.round(200*bitmap.height/bitmap.width));const ctx=canvas.getContext('2d');ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);bitmap.close()
-    const warnings=scanWarnings(ctx.getImageData(0,0,canvas.width,canvas.height).data,canvas.width,canvas.height,scans[scanIndex]?.corners);scanQuality.textContent=warnings.length?warnings.join(' '):'Quality check: review the crop and text clarity before saving.'
+  async function checkPhoto(item) {
+    const bitmap = await createImageBitmap(item.file)
+    try {
+      if (scans[scanIndex] !== item || !$("scan-dialog").open) return
+      const canvas = document.createElement("canvas")
+      canvas.width = 200
+      canvas.height = Math.max(20, Math.round(200 * bitmap.height / bitmap.width))
+      const context = canvas.getContext("2d")
+      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+      const warnings = scanWarnings(context.getImageData(0, 0, canvas.width, canvas.height).data, canvas.width, canvas.height, item.corners)
+      scanQuality.textContent = warnings.length ? warnings.join(" ") : "Quality check: review the crop and text clarity before saving."
+    } finally { bitmap.close() }
   }
   const drawCrop=()=>{
     const item=scans[scanIndex];if(!item)return
@@ -240,14 +269,17 @@ export function installTools(app) {
   on("selection-box", "pointercancel", () => { dragging = null; $("selection-box").style.transform = "" })
 
   on("handoff", "click", async () => {
-    await app.pending()
-    const state = app.get()
+    const {current: target, page, zoom} = app.get()
+    if (!target) return
+    document.activeElement?.blur()
+    await app.ensureSynced(target.id)
+    requireTarget(target.id)
     if (window.EllesonAndroid) {
-      const response = await app.request("/api/save/" + state.current.id + "?transfer=1")
-      const name = state.current.filename.replace(/\.[^.]+$/, "") + "." + state.current.saveExtension
-      window.EllesonAndroid.handoff(await readBase64(await response.blob()), name, state.page, state.zoom, local)
+      const response = await app.request("/api/save/" + target.id + "?transfer=1")
+      const name = target.filename.replace(/\.[^.]+$/, "") + "." + target.saveExtension
+      window.EllesonAndroid.handoff(await readBase64(await response.blob()), name, page, zoom, local)
     } else {
-      await app.postJson("/api/handoff", { target: "phone", page: state.page, zoom: state.zoom, standalone: true })
+      await app.postJson("/api/handoff", { document: target.id, target: "phone", page, zoom, standalone: true })
       app.status("Handoff sent to the paired phone. Keep the PC open until the phone receives it.")
     }
   })
@@ -264,7 +296,8 @@ export function installTools(app) {
       const bytes = Uint8Array.from(atob(packet.data), char => char.charCodeAt(0))
       await app.request("/api/open", { method: "POST", headers: { "Content-Type": "application/octet-stream", "X-Filename": encodeURIComponent(packet.name) }, body: new Blob([bytes]) })
       app.invalidate(); await app.refresh(); app.setView(packet.page, packet.zoom)
-      if (!local) await app.postJson("/api/handoff", { target: "pc", page: packet.page, zoom: packet.zoom })
+      const received = app.get().current
+      if (!local && received) await app.postJson("/api/handoff", { document: received.id, target: "pc", page: packet.page, zoom: packet.zoom })
       window.EllesonAndroid.finishHandoff()
       app.status("Document received with its latest edits.")
     } finally { accepting = false }
@@ -274,27 +307,35 @@ export function installTools(app) {
     handledHandoffs.add(packet.id)
     app.setView(packet.page, packet.zoom); app.go(packet.page)
     if (packet.standalone && window.EllesonAndroid) {
-      await app.pending()
-      const state = app.get(), response = await app.request("/api/save/" + state.current.id + "?transfer=1")
-      window.EllesonAndroid.handoff(await readBase64(await response.blob()), state.current.filename.replace(/\.[^.]+$/, "") + "." + state.current.saveExtension, packet.page, packet.zoom, false)
+      try {
+        await app.ensureSynced(packet.document)
+        const target = requireTarget(packet.document)
+        const response = await app.request("/api/save/" + target.id + "?transfer=1")
+        window.EllesonAndroid.handoff(await readBase64(await response.blob()), target.filename.replace(/\.[^.]+$/, "") + "." + target.saveExtension, packet.page, packet.zoom, false)
+      } catch (error) {
+        handledHandoffs.delete(packet.id)
+        throw error
+      }
     }
   }
   on("save-original", "click", async () => {
-    document.activeElement?.blur(); await app.ensureSynced()
-    const state = app.get()
-    if (!state.current) return
+    const origin = app.get().current
+    if (!origin) return
+    document.activeElement?.blur()
+    await app.ensureSynced(origin.id)
+    const target = requireTarget(origin.id)
     if (window.desktopDocs) {
-      const result = await window.desktopDocs.saveOriginal(state.current.id)
-      if (result?.chooseCopy) $("save").click()
+      const result = await window.desktopDocs.saveOriginal(target.id)
+      if (result?.chooseCopy) { requireTarget(target.id); $("save").click() }
       else if (result?.saved) app.status("Saved to " + result.destination)
       else app.status("Save cancelled")
       app.invalidate(); await app.refresh(); return
     }
     if (window.EllesonAndroid?.saveOriginalData) {
-      const response = await app.request("/api/save/" + state.current.id + (local ? "?transfer=1" : "?ack=1"))
-      const name = state.current.filename.replace(/\.[^.]+$/, "") + "." + state.current.saveExtension
-      const accepted = window.EllesonAndroid.saveOriginalData(await readBase64(await response.blob()), name, state.current.id, response.headers.get("X-Elleson-Revision") || "0", response.headers.get("X-Elleson-Save-Receipt") || "")
-      if (!accepted) $("save").click()
+      const response = await app.request("/api/save/" + target.id + (local ? "?transfer=1" : "?ack=1"))
+      const name = target.filename.replace(/\.[^.]+$/, "") + "." + target.saveExtension
+      const accepted = window.EllesonAndroid.saveOriginalData(await readBase64(await response.blob()), name, target.id, response.headers.get("X-Elleson-Revision") || "0", response.headers.get("X-Elleson-Save-Receipt") || "")
+      if (!accepted) { requireTarget(target.id); $("save").click() }
     } else $("save").click()
   })
   window.addEventListener("elleson-save-ack", event => void (async () => {
@@ -313,35 +354,17 @@ export function installTools(app) {
     await app.postJson("/api/storage", { limit: Number($("version-limit").value) }); $("storage-dialog").close(); app.status("Version retention updated.")
   })
   on("backup-export", "click", async () => download(await app.request("/api/backup"), "Elleson Docs backup.zip"))
-  let libraryScheduled = false
-  const observer = new MutationObserver(() => {
-    if (libraryScheduled) return
-    libraryScheduled = true
-    void (async () => {
-      const records = await (await app.request("/api/library")).json()
-      const rows = [...$("library-list").children]
-      for (let index = 0; index < rows.length; index++) {
-        const row = rows[index], record = records[index]
-        if (!record || row.dataset.extended) continue
-        row.dataset.extended = "true"
-        const compare = document.createElement("button"); compare.textContent = "Compare versions"
-        compare.disabled = record.versionCount < 2
-        compare.onclick = () => void (async () => {
-          comparisonId = record.id
-          const versions = await (await app.request("/api/library/" + record.id + "/versions")).json()
-          for (const id of ["compare-left", "compare-right"]) $(id).replaceChildren(...versions.map(version => new Option(new Date(version.date).toLocaleString() + " · " + version.filename, version.id)))
-          $("compare-left").selectedIndex = Math.min(1, versions.length - 1); $("compare-result").replaceChildren(); $("compare-dialog").showModal()
-        })().catch(app.fail)
-        const remove = document.createElement("button"); remove.textContent = "Remove from library"
-        remove.onclick = () => void (async () => {
-          if (!confirm("Remove this document and its saved versions from the library? Exported original files are kept.")) return
-          await app.request("/api/library/" + record.id, { method: "DELETE" }); row.remove()
-        })().catch(app.fail)
-        row.append(compare, remove)
-      }
-    })().catch(app.fail).finally(() => { libraryScheduled = false })
-  })
-  observer.observe($("library-list"), { childList: true })
+  async function compareLibraryVersions(id) {
+    const versions = await (await app.request("/api/library/" + id + "/versions")).json()
+    comparisonId = id
+    for (const selectId of ["compare-left", "compare-right"]) {
+      $(selectId).replaceChildren(...versions.map(version =>
+        new Option(new Date(version.date).toLocaleString() + " · " + version.filename, version.id)))
+    }
+    $("compare-left").selectedIndex = Math.min(1, versions.length - 1)
+    $("compare-result").replaceChildren()
+    $("compare-dialog").showModal()
+  }
   on("compare-run", "click", async () => {
     const result = await (await app.request("/api/library/" + comparisonId + "/compare?left=" + $("compare-left").value + "&right=" + $("compare-right").value)).json()
     const lines = result.map(side => side.text.split("\n")), output = []
@@ -442,7 +465,6 @@ export function installTools(app) {
   }))
   const scanGalleryContainer=document.createElement('div');$('scan-preview').after(scanGalleryContainer)
   const scanGallery=installFilterGallery({select:$('scan-filter'),image:$('scan-preview'),container:scanGalleryContainer,id:'scan'})
-  const scanFrame=$('scan-preview').closest('.scan-compare-frame');$('scan-dialog').querySelector('h2').after(scanFrame,scanGalleryContainer)
   const cropDetails=document.createElement('details');cropDetails.className='scan-adjustments';const cropSummary=document.createElement('summary');cropSummary.textContent='Crop and straighten';cropDetails.append(cropSummary,crop,$('scan-corners'),$('scan-angle').closest('label'));scanGalleryContainer.after(cropDetails)
   let scanPreviewSequence = 0
   async function previewScan() {
@@ -453,7 +475,7 @@ export function installTools(app) {
     let replacement
     try {
       void scanGallery.update(item.file,item).catch(app.fail)
-      await checkPhoto(item.file)
+      await checkPhoto(item)
       const { prepareImage } = await import("./scan-runtime.mjs")
       const blob = await prepareImage(item.file, item)
       replacement = URL.createObjectURL(blob)
@@ -511,19 +533,47 @@ export function installTools(app) {
   }
   for (const key of ["filter", "angle", "brightness", "contrast", "sharpness", "whitening"]) on("scan-" + key, "change", async () => { saveScanSettings(); await previewScan() })
   on("scan-reset", "click", async () => { const item = scans[scanIndex]; Object.assign(item, { filter: "photo", angle: 0, brightness: 0, contrast: 0, sharpness: 0, whitening: 0, corners: [[0,0],[1,0],[1,1],[0,1]] }); await showScan() })
-  on("scan-apply-all", "click", async () => { saveScanSettings(); const source = scans[scanIndex]; for (const item of scans) for (const key of ["filter", "brightness", "contrast", "sharpness", "whitening"]) item[key] = source[key]; app.status("Filter settings applied to all scan pages.") })
+  on("scan-apply-all", "click", async () => { saveScanSettings(); const source = scans[scanIndex]; for (const item of scans) for (const key of ["filter", "brightness", "contrast", "sharpness", "whitening"]) item[key] = source[key]; await retainScan(); app.status("Filter settings applied to all scan pages.") })
   on("scan-add", "click", () => { saveScanSettings(); $("scan-file").value = ""; $("scan-file").click() })
   on("scan-auto", "click", async () => {
     saveScanSettings(); const { detectCorners } = await import("./scan-runtime.mjs")
-    scans[scanIndex].corners = await detectCorners(scans[scanIndex].file); await showScan()
+    const item = scans[scanIndex]
+    const corners = await detectCorners(item.file)
+    if (scans[scanIndex] !== item || !$("scan-dialog").open) return
+    item.corners = corners
+    await showScan()
     app.status("Page corners estimated. Review and adjust the crop before creating the PDF.")
   })
-  async function addScanFile(file) { await scanReady; if (!$("scan-dialog").open && !scans.length && recoveredScan?.scans?.length) { scans = recoveredScan.scans; scanIndex = recoveredScan.scanIndex || 0; recoveredScan = null } if (!$("scan-dialog").open) {replacingScan=false} if (scans.length >= 30&&!replacingScan) throw new Error("Keep at most 30 scan pages."); const { detectCorners } = await import("./scan-runtime.mjs"); app.status("Detecting page edges…"); const item={file,angle:0,corners:await detectCorners(file),filter:'document'};if(replacingScan&&scans[scanIndex])scans[scanIndex]=item;else{scans.push(item);scanIndex=scans.length-1}replacingScan=false;await showScan() }
+  async function addScanFile(file, replaceItem) {
+    await scanReady
+    if (!scans.length && recoveredScan?.scans?.length) {
+      scans = recoveredScan.scans
+      scanIndex = Math.min(recoveredScan.scanIndex || 0, scans.length - 1)
+      recoveredScan = null
+    }
+    if (scans.length >= 30 && !replaceItem) throw new Error("Keep at most 30 scan pages.")
+    const { detectCorners } = await import("./scan-runtime.mjs")
+    app.status("Detecting page edges…")
+    const item = { file, angle: 0, corners: await detectCorners(file), filter: "document" }
+    if (replaceItem) {
+      const index = scans.indexOf(replaceItem)
+      if (index < 0) return
+      scans[index] = item
+      scanIndex = index
+    } else {
+      if (scans.length >= 30) throw new Error("Keep at most 30 scan pages.")
+      scans.push(item)
+      scanIndex = scans.length - 1
+    }
+    await showScan()
+  }
   installWordRibbon({...app,selection:()=>wordSelection})
   return { updated: updateSelection, inkAt, selectInk, receiveHandoff, acceptPendingHandoff, download,
     selection: () => wordSelection,
     splitParagraph: async (index, offset) => { await wordAction({ action: "split", index, offset }); app.selectWord(index + 1); await app.renderWord(); $("word-sheet").querySelector('[data-word-index="' + (index + 1) + '"]')?.focus() },
+    compareLibraryVersions,
     addScan: addScanFile,
+    keepScan: async () => { saveScanSettings(); await retainScan() },
     clearScans: () => { scans = []; recoveredScan = null; void retainScan().catch(app.fail) },
     createScan: async () => { saveScanSettings(); await retainScan(); return (await import("./scan-runtime.mjs")).imagesToPdf(scans) } }
 }

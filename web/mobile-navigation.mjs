@@ -1,3 +1,4 @@
+import {firstPageBelow} from './page-visibility.mjs'
 export function installMobileNavigation({stage, get, getPage, go, readingView}) {
   const tools=document.getElementById('toolbar')
   const jump=document.createElement('button')
@@ -21,14 +22,14 @@ export function installMobileNavigation({stage, get, getPage, go, readingView}) 
   preview.className='jump-previews'
   dialog.prepend(heading,preview,range)
   document.body.append(dialog)
-  const input=dialog.querySelector('input')
+  const input=dialog.querySelector('form input[type="number"]')
   function pages() {
-    return readingView.active?readingView.pages():[...document.querySelectorAll('#word-sheet section.docx')]
+    return readingView.active?(readingView.pageElements?.()||readingView.pages()):document.querySelectorAll('#word-sheet section.docx')
   }
   function pageNumber(list) {
     if(!list.length)return getPage()
     const y=stage.getBoundingClientRect().top+16
-    const index=list.findIndex(p=>p.getBoundingClientRect().bottom>y)
+    const index=firstPageBelow(list,y)
     return Math.max(1,index+1)
   }
   jump.onclick=()=>{

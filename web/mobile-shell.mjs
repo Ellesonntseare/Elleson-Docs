@@ -1,3 +1,4 @@
+import {firstPageBelow} from './page-visibility.mjs'
 const paths = {
   read:'M12 7c-3-3-6-3-9-2v14c3-1 6-1 9 2 3-3 6-3 9-2V5c-3-1-6-1-9 2v14',
   edit:'M12 20h9M4 20l1-5L16 4l4 4-11 11zM14 6l4 4',
@@ -166,9 +167,9 @@ export function installMobileShell({get,stage,getPage,readingView}) {
     edit.setAttribute('aria-pressed',String(!ink&&mode(isPdf()?'edit':'word').getAttribute('aria-pressed')==='true'))
     draw.setAttribute('aria-pressed',String(ink))
     if(!window.desktopDocs&&!matchMedia('(max-width:600px)').matches)return
-    const pages=readingView.active?readingView.pages():[...document.querySelectorAll('#word-sheet section.docx')]
+    const pages=readingView.active?(readingView.pageElements?.()||readingView.pages()):document.querySelectorAll('#word-sheet section.docx')
     const top=stage.getBoundingClientRect().top+18
-    const index=pages.findIndex(item=>item.getBoundingClientRect().bottom>top)
+    const index=firstPageBelow(pages,top)
     const number=pages.length?Math.max(1,index+1):getPage()
     const label='Page '+number+' / '+(pages.length||doc?.pages||1)
     if($('quick-page').textContent!==label){$('quick-page').textContent=label;$('quick-page').setAttribute('aria-label',label)}

@@ -377,3 +377,21 @@ dialog::backdrop { background: #172a2188; }
 .document-context-menu button:is(:hover,:focus-visible):not(:disabled){background:var(--wash)}
 .document-context-menu hr{width:100%;border:0;border-top:1px solid var(--rule);margin:3px 0}
 .dark-interface .document-context-menu{background:#172334;color:#e2e8f0}
+
+
+/* Scan workspace: keep page order, adjustment and export visually separate. */
+#scan-dialog { width: min(760px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); overflow: auto; padding-bottom: 0; box-sizing: border-box; }
+#scan-dialog .scan-heading h2 { margin-bottom: .2rem; }
+#scan-dialog .scan-heading p { margin-top: 0; }
+#scan-dialog .scan-step { padding-block: 12px 16px; border-top: 1px solid var(--rule); }
+#scan-dialog .scan-step h3 { margin: 0 0 .65rem; font-size: 1rem; }
+#scan-dialog .scan-footer { position: sticky; bottom: 0; padding-block: 8px 12px; border-top: 1px solid var(--rule); background: inherit; z-index: 2; }
+#scan-dialog .scan-footer p { margin: 0 0 6px; overflow-wrap: anywhere; }
+#scan-dialog .scan-footer p:empty { display: none; }
+#scan-dialog .scan-footer .actions { flex-wrap: wrap; }
+
+
+.library-row-manage { min-width: 0; }
+.library-row-manage > summary { cursor: pointer; width: fit-content; padding: 6px 2px; }
+.library-row-manage .actions { padding-block: 4px 2px; }
+.library-row-manage button:last-child { margin-inline-start: auto; }

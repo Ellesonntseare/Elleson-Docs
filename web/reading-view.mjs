@@ -1,3 +1,4 @@
+import {firstPageBelow} from './page-visibility.mjs'
 import {installWheelZoom} from './wheel-zoom.mjs'
 import { installDocumentGestures } from './document-gestures.mjs'
 export function installReadingView({ pdfjs, request, get, go, fail }) {
@@ -74,7 +75,13 @@ export function installReadingView({ pdfjs, request, get, go, fail }) {
     scrollFrame=requestAnimationFrame(()=>{scrollFrame=0
     if (!active) return
     const bounds = stage.getBoundingClientRect()
-    for (const child of container.children) { const rect = child.getBoundingClientRect(); if (rect.bottom > bounds.top + 30 && rect.top < bounds.bottom) { const next=Number(child.dataset.number); if(next===currentPage)break; currentPage=next; try { localStorage.setItem('elleson-reading-' + (get()?.libraryId || get()?.filename), String(currentPage)) } catch {}; break } }
+    const index=firstPageBelow(container.children,bounds.top+30),child=container.children[index]
+    if (!child || child.getBoundingClientRect().top >= bounds.bottom) return
+    const next=Number(child.dataset.number)
+    if(next===currentPage)return
+    currentPage=next
+    try { localStorage.setItem('elleson-reading-' + (get()?.libraryId || get()?.filename), String(currentPage)) } catch {}
+
     })
   }, { passive: true })
   toggle.onclick = () => { if (active) void close(); else { active = true; currentPage = Number(localStorage.getItem('elleson-reading-' + (get()?.libraryId || get()?.filename))) || 1; void load().catch(fail) } }
@@ -94,12 +101,12 @@ export function installReadingView({ pdfjs, request, get, go, fail }) {
   installDocumentGestures({stage,sheet:container,isActive:()=>active,canPan:()=>true,cancelStroke:()=>{},getZoom:()=>zoom,setZoom:value=>{zoom=value},render:load})
   installWheelZoom({stage,sheet:container,isActive:()=>active,getZoom:()=>zoom,setZoom:value=>{zoom=value},render:load,fail,
     anchorAt(y,ratio){
-      const list=[...container.children],bounds=container.getBoundingClientRect()
-      const index=list.findIndex(page=>(page.getBoundingClientRect().bottom-bounds.top)/ratio>y)
+      const list=container.children,bounds=container.getBoundingClientRect()
+      const index=firstPageBelow(list,bounds.top+y*ratio)
       if(index<0)return null
       const rect=list[index].getBoundingClientRect()
       return {left:(rect.left-bounds.left)/ratio,top:(rect.top-bounds.top)/ratio,width:rect.width/ratio,height:rect.height/ratio,find:()=>container.children[index]}
     }})
-  return { close, get active() { return active },getZoom:()=>zoom,pages:()=>[...container.children],async setView(value){currentPage=value.page;if(!active||zoom!==value.zoom){active=true;zoom=value.zoom;await load()}return container.children.length>0} }
+  return { close, get active() { return active },getZoom:()=>zoom,pageElements:()=>container.children,pages:()=>[...container.children],async setView(value){currentPage=value.page;if(!active||zoom!==value.zoom){active=true;zoom=value.zoom;await load()}return container.children.length>0} }
 
 }

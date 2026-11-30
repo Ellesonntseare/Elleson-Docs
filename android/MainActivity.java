@@ -654,8 +654,11 @@ public final class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if (viewer != null) showConnection();
-        else super.onBackPressed();
+        final WebView currentViewer = viewer;
+        if (currentViewer == null) { super.onBackPressed(); return; }
+        currentViewer.evaluateJavascript(
+            "Boolean(window.ellesonHandleAndroidBack && window.ellesonHandleAndroidBack())",
+            handled -> { if (viewer == currentViewer && !"true".equals(handled)) showConnection(); });
     }
 
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }

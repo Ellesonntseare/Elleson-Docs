@@ -96,6 +96,16 @@ let searchPhrase = ""
 let foundPages = []
 let findPosition = -1
 let searchSource
+let searchComplete = false
+let findGeneration = 0
+function resetFind() {
+  findGeneration++
+  searchPhrase = ""
+  foundPages = []
+  findPosition = -1
+  searchSource = undefined
+  searchComplete = false
+}
 let thumbnailObserver
 let lastRemoteInk
 let remotePreviewSequence=-1
@@ -125,14 +135,19 @@ catch { tabViews = new Map() }
 let restoringPosition = false
 function rememberPosition() {
   if (!current || restoringPosition) return
+  const word = Boolean(current.lines)
+  const wordPages = word ? [...$["word-sheet"].querySelectorAll("section.docx")] : []
+  const stageTop = $.stage.getBoundingClientRect().top + 16
+  const visibleIndex = wordPages.findIndex(sheet => sheet.getBoundingClientRect().bottom > stageTop)
+  const viewPage = word ? (visibleIndex >= 0 ? visibleIndex + 1 : Math.max(1, wordPages.length)) : page
   tabViews.delete(current.id)
-  tabViews.set(current.id, { page, zoom: current.lines ? wordPageSizing.getZoom() : zoom, scroll: $.stage.scrollTop, left: $.stage.scrollLeft })
+  tabViews.set(current.id, { page: viewPage, zoom: word ? wordPageSizing.getZoom() : zoom, scroll: $.stage.scrollTop, left: $.stage.scrollLeft })
   try { documentStorage.setItem("elleson-reading-positions", JSON.stringify([...tabViews].slice(-50))) } catch {}
 }
 function restorePosition() {
   if (!restoringPosition) return
   const view = tabViews.get(current?.id)
-  if (view) $.stage.scrollTo(view.left || 0, view.scroll || 0)
+  if (view || current?.lines) $.stage.scrollTo({ left: view?.left || 0, top: view?.scroll || 0, behavior: "instant" })
   restoringPosition = false
 }
 let positionTimer
@@ -433,6 +448,7 @@ function refresh() {
       if (before !== current?.id && readingView.active) void readingView.close()
       layout()
       if (before !== current?.id) {
+        resetFind()
         selectedWordIndex = null
         layout()
         editingWord = false
@@ -602,12 +618,19 @@ reviewDrafts.onclick = () => {
   recoveryDialog.showModal()
 }
 
-async function ensureSynced() {
+function requireCurrentDocument(id) {
+  if (!id || current?.id !== id) throw new Error("The active document changed. Return to the intended document and try again.")
+  return current
+}
+async function ensureSynced(id = current?.id) {
+  requireCurrentDocument(id)
   flushWord()
   await pendingEdit
-  if(current?.lines)await wordInk.pending()
+  if (requireCurrentDocument(id).lines) await wordInk.pending()
+  requireCurrentDocument(id)
   await flushQueue()
-  if (queuedChanges.some(item => item.document === current?.id) || inputDrafts.all().some(item => item.document === current?.id)) throw new Error('Your latest changes are retained on this device. Reconnect or review pending drafts before exporting the document.')
+  requireCurrentDocument(id)
+  if (queuedChanges.some(item => item.document === id) || inputDrafts.all().some(item => item.document === id)) throw new Error('Your latest changes are retained on this device. Reconnect or review pending drafts before exporting the document.')
 }
 // Flush on ordinary backgrounding; the input journal also survives abrupt exits.
 document.addEventListener('visibilitychange', () => { if (document.hidden) flushWord() })
@@ -837,12 +860,34 @@ function go(number) {
   return renderPage()
 }
 
+// DOCX's classic scripts are local app assets, but unnecessary on a cold PDF
+// or empty launch. Keep dependency order and share concurrent Word opens.
+let wordEngineReady
+function loadWordEngine() {
+  if (window.JSZip && window.docx?.renderAsync) return Promise.resolve()
+  if (wordEngineReady) return wordEngineReady
+  const script = (url, ready) => new Promise((resolve, reject) => {
+    if (ready()) return resolve()
+    const element = document.createElement('script')
+    const failed = () => { element.remove(); reject(new Error('Word formatting tools could not load. Reopen the document to retry.')) }
+    element.onload = () => ready() ? resolve() : failed()
+    element.onerror = failed
+    element.src = url
+    document.head.append(element)
+  })
+  wordEngineReady = script('/vendor/jszip/jszip.min.js', () => !!window.JSZip)
+    .then(() => script('/vendor/docx/docx-preview.min.js', () => !!window.docx?.renderAsync))
+    .catch(error => { wordEngineReady = undefined; throw error })
+  return wordEngineReady
+}
+
 async function renderWord() {
   if (!current?.lines) return
   const render = ++wordRender
   const source = current
   const sheet = $["word-sheet"]
-  const scrollTop = $.stage.scrollTop, scrollLeft = $.stage.scrollLeft
+  const sameView = () => !restoringPosition && sheet.dataset.renderDocument === source.id
+  const captureView = () => sameView() ? { top: $.stage.scrollTop, left: $.stage.scrollLeft } : null
   const selection = getSelection()
   const endpoint = (node, offset) => {
     const element = (node?.nodeType === 1 ? node : node?.parentElement)?.closest('[data-word-index]')
@@ -850,9 +895,9 @@ async function renderWord() {
     const range = document.createRange(); range.selectNodeContents(element); range.setEnd(node, offset)
     return { index: element.dataset.wordIndex, offset: range.toString().length }
   }
-  const anchor = endpoint(selection?.anchorNode, selection?.anchorOffset)
-  const focus = endpoint(selection?.focusNode, selection?.focusOffset)
-  const restore = () => {
+  const anchor = sameView() ? endpoint(selection?.anchorNode, selection?.anchorOffset) : null
+  const focus = sameView() ? endpoint(selection?.focusNode, selection?.focusOffset) : null
+  const restore = view => {
     const locate = point => {
       const element = sheet.querySelector('[data-word-index="' + point.index + '"]')
       if (!element) return null
@@ -871,7 +916,7 @@ async function renderWord() {
         getSelection().setBaseAndExtent(...a, ...f)
       }
     }
-    $.stage.scrollTop = scrollTop; $.stage.scrollLeft = scrollLeft
+    if (view) $.stage.scrollTo({ ...view, behavior: "instant" })
     restorePosition()
   }
   const editable = (element, line, index) => {
@@ -951,10 +996,14 @@ async function renderWord() {
       }
     })
   }
-  if (source.extension === "docx" && window.docx) {
+  if (source.extension === "docx") {
     try {
       const cacheKey=source.id+':'+source.contentVersion
-      const data = await sourceCache.load(cacheKey,async()=>await (await request('/api/source/'+source.id)).arrayBuffer())
+      const [data] = await Promise.all([
+        sourceCache.load(cacheKey,async()=>await (await request('/api/source/'+source.id)).arrayBuffer()),
+        loadWordEngine()
+      ])
+      if (render !== wordRender || current?.id !== source.id || current.contentVersion !== source.contentVersion) return
       const container = document.createElement("div")
       const styles = document.createElement("div")
       await renderWordPages(data, container, styles)
@@ -968,6 +1017,7 @@ async function renderWord() {
       while(wordInk.drawing&&render===wordRender)await new Promise(requestAnimationFrame)
       if(render!==wordRender||current?.id!==source.id||current.contentVersion!==source.contentVersion)return
       if(editingWord&&sheet.querySelector('[data-word-index]'))return
+      const view = captureView()
       $["word-sheet"].classList.add("word-rich")
       $["word-sheet"].replaceChildren(styles, container)
       if(layoutSheet.dataset.sharedLayout)sheet.dataset.sharedLayout=layoutSheet.dataset.sharedLayout
@@ -981,24 +1031,27 @@ async function renderWord() {
         editable(element, source.lines[index], index)
       }
       positionAnchoredInk(sheet)
-      restore()
+      restore(view)
       wordInk.attach(source)
       sheet.dataset.renderDocument=source.id
       return
     } catch (error) {
+      if (render !== wordRender || current?.id !== source.id || current.contentVersion !== source.contentVersion) return
       fail(error)
     }
   }
+  const view = captureView()
   $["word-sheet"].classList.remove("word-rich")
   $["word-sheet"].style.width = ''; $["word-sheet"].style.zoom = ''
-  const elements = current.lines.map((line, index) => {
+  const elements = source.lines.map((line, index) => {
     const element = document.createElement(/^heading|^title/i.test(line.style) ? "h2" : "p")
     element.textContent = line.text
     editable(element, line, index)
     return element
   })
   $["word-sheet"].replaceChildren(...elements)
-  restore()
+  restore(view)
+  sheet.dataset.renderDocument = source.id
 }
 
 async function createTextTargets() {
@@ -1056,55 +1109,87 @@ $["scan-file"].addEventListener("change", async () => {
   catch(error){fail(error)}
   finally{$["scan-file"].value=""}
 })
-$["scan-cancel"].addEventListener("click", () => { $["scan-dialog"].close(); $["scan-file"].value = ""; tools.clearScans() })
+const scanDialog = $["scan-dialog"], scanResult = $["scan-result"], scanCreate = $["scan-create"]
+let scanBusy = false
+$["scan-cancel"].addEventListener("click", async () => {
+  if (scanBusy) return
+  scanBusy = true
+  try {
+    await tools.keepScan()
+    scanDialog.close()
+    status("Scan kept as a draft. Use More > Resume captured scan to reopen it.")
+  } catch {
+    scanResult.textContent = "Could not save the draft. Keep this window open or create a PDF."
+  } finally { scanBusy = false }
+})
+$["scan-discard"].addEventListener("click", () => {
+  if (scanBusy || !confirm("Discard this scan draft and all its captured pages?")) return
+  scanDialog.close()
+  tools.clearScans()
+  status("Scan draft discarded.")
+})
+scanDialog.addEventListener("cancel", event => {
+  event.preventDefault()
+  if (!scanBusy) $["scan-cancel"].click()
+})
 $["scan-angle"].addEventListener("input", () => {
   $["scan-preview"].style.transform = "rotate(" + $["scan-angle"].value + "deg)"
   $["scan-angle-value"].textContent = $["scan-angle"].value + "°"
 })
-$["scan-create"].addEventListener("click", async () => {
-  try {
-    document.activeElement?.blur()
-    await pendingEdit
-    status("Converting photo to PDF…")
-    const pdf = await tools.createScan()
-    await request("/api/open", {
-      method: "POST", headers: { "Content-Type": "application/octet-stream", "X-Filename": encodeURIComponent(pdf.name) }, body: pdf
-    })
-    revision = -1
-    $["scan-dialog"].close()
-    await refresh()
-    tools.clearScans(); $["scan-file"].value = ""
-  } catch (error) { fail(error) }
-  // Retain photos and crop settings when conversion or opening fails.
-})
 const appendScan = document.createElement("button")
-appendScan.textContent = "Append scan to shared PDF"
+appendScan.textContent = "Append to shared PDF"
 appendScan.hidden = true
-$["scan-create"].before(appendScan)
+scanCreate.before(appendScan)
 let captureTarget
 new MutationObserver(() => {
-  if (!$["scan-dialog"].open) return
+  if (!scanDialog.open) return
   captureTarget ||= role === "phone" && current?.extension === "pdf" && location.hostname !== "appassets.androidplatform.net" ? { id: current.id, filename: current.filename, operation: editId() } : null
   appendScan.hidden = !captureTarget
-}).observe($["scan-dialog"], { attributes: true, attributeFilter: ["open"] })
-$["scan-dialog"].addEventListener("close", () => { captureTarget = null })
-appendScan.onclick = async () => {
-  const target = captureTarget
-  if (!target || !confirm("Append these scanned pages to " + target.filename + "?")) return
-  appendScan.disabled = true
+}).observe(scanDialog, { attributes: true, attributeFilter: ["open"] })
+scanDialog.addEventListener("close", () => {
+  if (scanDialog.open) return
+  captureTarget = null
+  scanResult.textContent = ""
+})
+async function finishScan(target) {
+  if (scanBusy) return
+  scanBusy = true
+  $["scan-controls"].inert = true
+  for (const button of [scanCreate, appendScan, $["scan-cancel"], $["scan-discard"]]) button.disabled = true
+  scanResult.textContent = target ? "Adding scanned pages…" : "Creating PDF…"
   try {
-    await ensureSynced()
-    const scan = await tools.createScan()
-    await request("/api/capture-pages/" + target.id, {
-      method: "POST", headers: { "Content-Type": "application/octet-stream", "X-Operation-Id": target.operation }, body: scan
-    })
-    revision = -1
-    $["scan-dialog"].close()
-    await refresh()
+    document.activeElement?.blur()
+    if (target) await ensureSynced(target.id)
+    else await pendingEdit
+    const pdf = await tools.createScan()
+    if (target) {
+      await request("/api/capture-pages/" + target.id, {
+        method: "POST", headers: { "Content-Type": "application/octet-stream", "X-Operation-Id": target.operation }, body: pdf
+      })
+    } else {
+      await request("/api/open", {
+        method: "POST", headers: { "Content-Type": "application/octet-stream", "X-Filename": encodeURIComponent(pdf.name) }, body: pdf
+      })
+    }
+    // Only clear the draft after successful submission, even if a later refresh fails.
     tools.clearScans()
-    status("Scanned pages added to " + target.filename)
-  } catch (error) { fail(error) }
-  finally { appendScan.disabled = false }
+    scanDialog.close()
+    revision = -1
+    await refresh()
+    if (target) status("Scanned pages added to " + target.filename)
+  } catch (error) {
+    if (scanDialog.open) scanResult.textContent = error.message || String(error)
+    else fail(error)
+  } finally {
+    scanBusy = false
+    $["scan-controls"].inert = false
+    for (const button of [scanCreate, appendScan, $["scan-cancel"], $["scan-discard"]]) button.disabled = false
+  }
+}
+scanCreate.addEventListener("click", () => void finishScan())
+appendScan.onclick = () => {
+  const target = captureTarget
+  if (!scanBusy && target && confirm("Append these scanned pages to " + target.filename + "?")) void finishScan(target)
 }
 async function openSaved(id, version) {
   document.activeElement?.blur()
@@ -1219,8 +1304,34 @@ async function showLibrary() {
       }
       tagDialog.showModal()
     }
-    actions.append(pin, versions, editTags)
-    row.append(open, details, actions)
+    const compare = document.createElement("button")
+    compare.textContent = "Compare versions"
+    compare.disabled = record.versionCount < 2
+    compare.addEventListener("click", async () => {
+      compare.disabled = true
+      try { await tools.compareLibraryVersions(record.id) }
+      catch (error) { fail(error) }
+      finally { compare.disabled = false }
+    })
+    const remove = document.createElement("button")
+    remove.textContent = "Remove from library"
+    remove.addEventListener("click", async () => {
+      if (!confirm("Remove “" + record.filename + "” and its saved versions from this library? Exported original files are kept.")) return
+      remove.disabled = true
+      try {
+        await request("/api/library/" + record.id, { method: "DELETE" })
+        if ($["library-dialog"].open) await showLibrary()
+      } catch (error) { fail(error) }
+      finally { remove.disabled = false }
+    })
+    const manage = document.createElement("details")
+    manage.className = "library-row-manage"
+    const summary = document.createElement("summary")
+    summary.textContent = "Manage"
+    summary.setAttribute("aria-label", "Manage " + record.filename)
+    actions.append(pin, editTags, versions, compare, remove)
+    manage.append(summary, actions)
+    row.append(open, details, manage)
     return row
   })
   $["library-list"].replaceChildren(...rows)
@@ -1312,24 +1423,25 @@ $.disconnect.addEventListener("click", async () => {
 })
 $.save.addEventListener("click", async () => {
   try {
-    if (!current) return
+    const target = current
+    if (!target) return
+    const flatten = $["flatten-copy"].checked && target.extension === "pdf"
     document.activeElement?.blur()
-    await ensureSynced()
+    await ensureSynced(target.id)
     if (window.desktopDocs) {
-      if (await window.desktopDocs.save(current.id, { flatten: $["flatten-copy"].checked && current.extension === "pdf" })) status("Copy saved")
+      if (await window.desktopDocs.save(target.id, { flatten })) status("Copy saved")
       return
     }
-    const url = "/api/save/" + current.id + ($["flatten-copy"].checked && current.extension === "pdf" ? "?flatten=1" : "")
+    const url = "/api/save/" + target.id + (flatten ? "?flatten=1" : "")
     if (window.EllesonAndroid) {
-      const extension = current.saveExtension || current.extension
-      const name = current.filename.replace(/\.[^.]+$/, "") + " - copy." + extension
+      const extension = target.saveExtension || target.extension
+      const name = target.filename.replace(/\.[^.]+$/, "") + " - copy." + extension
       if (location.hostname === "appassets.androidplatform.net") {
         const response = await request(url)
         const version = response.headers.get("X-Elleson-Revision")
-        const id = current.id
         const blob = await response.blob()
         const reader = new FileReader()
-        reader.onload = () => window.EllesonAndroid.saveData(reader.result.split(",")[1], name, id, version)
+        reader.onload = () => window.EllesonAndroid.saveData(reader.result.split(",")[1], name, target.id, version)
         reader.readAsDataURL(blob)
         return
       }
@@ -1342,7 +1454,7 @@ $.save.addEventListener("click", async () => {
     link.href = blob
     const attachment = response.headers.get("Content-Disposition") || ""
     const utf = attachment.match(/filename\*=UTF-8''([^;]+)/i)
-    link.download = utf ? decodeURIComponent(utf[1]) : attachment.match(/filename="([^"]+)"/)?.[1] || current.filename
+    link.download = utf ? decodeURIComponent(utf[1]) : attachment.match(/filename="([^"]+)"/)?.[1] || target.filename
     link.click()
     setTimeout(() => URL.revokeObjectURL(blob), 3000)
     status("Copy downloaded")
@@ -1377,8 +1489,20 @@ document.addEventListener("keydown", event => {
 $["search-form"].addEventListener("submit", async event => {
   event.preventDefault()
   const phrase = $.search.value.trim().toLocaleLowerCase()
-  if (!phrase || !current) return
-  if (!pdf) {
+  if (!current) return
+  const target = current
+  if (!phrase) {
+    resetFind()
+    for (const element of document.querySelectorAll("#word-sheet .found, #text-layer .found")) element.classList.remove("found")
+    return
+  }
+  const generation = ++findGeneration
+  if (target.extension !== "pdf") {
+    const source = "word:" + target.id + ":" + target.contentVersion
+    if (searchPhrase !== phrase || searchSource !== source) findPosition = -1
+    searchPhrase = phrase
+    searchSource = source
+    searchComplete = true
     const elements = Array.from($["word-sheet"].querySelectorAll("p")).filter(element => element.textContent.toLocaleLowerCase().includes(phrase))
     for (const element of $["word-sheet"].querySelectorAll(".found")) element.classList.remove("found")
     for (const element of elements) element.classList.add("found")
@@ -1387,23 +1511,33 @@ $["search-form"].addEventListener("submit", async event => {
     return
   }
   const source = pdf
-  if (phrase !== searchPhrase || searchSource !== source) {
-    searchPhrase = phrase
-    searchSource = source
-    foundPages = []
-    findPosition = -1
-    status("Searching document…")
-    for (let number = 1; number <= source.numPages; number++) {
-      const content = await (await source.getPage(number)).getTextContent()
-      if (source !== pdf) return
-      if (content.items.map(item => item.str || "").join(" ").toLocaleLowerCase().includes(phrase)) foundPages.push(number)
+  if (!source) { status("Wait for the PDF to finish opening before searching."); return }
+  const isCurrent = () => generation === findGeneration && current?.id === target.id && source === pdf
+  try {
+    if (phrase !== searchPhrase || searchSource !== source || !searchComplete) {
+      searchPhrase = phrase
+      searchSource = source
+      searchComplete = false
+      foundPages = []
+      findPosition = -1
+      status("Searching document.")
+      const pages = []
+      for (let number = 1; number <= source.numPages; number++) {
+        const sheet = await source.getPage(number)
+        if (!isCurrent()) return
+        const content = await sheet.getTextContent()
+        if (!isCurrent()) return
+        if (content.items.map(item => item.str || "").join(" ").toLocaleLowerCase().includes(phrase)) pages.push(number)
+      }
+      foundPages = pages
+      searchComplete = true
     }
-  }
-  if (foundPages.length) {
-    page = foundPages[(++findPosition) % foundPages.length]
-    await renderPage()
-  }
-  status(foundPages.length ? "Found on " + foundPages.length + " page(s)" : "No matches. Use Scan & OCR for scanned text.")
+    if (foundPages.length) {
+      page = foundPages[(++findPosition) % foundPages.length]
+      await renderPage()
+    } else for (const element of document.querySelectorAll("#text-layer .found")) element.classList.remove("found")
+    if (isCurrent()) status(foundPages.length ? "Found on " + foundPages.length + " page(s)" : "No matches. Use Scan & OCR for scanned text.")
+  } catch (error) { if (isCurrent()) fail(error) }
 })
 $.undo.addEventListener("click", () => {
   const last = current?.marks.findLast(mark => mark.page === page)
