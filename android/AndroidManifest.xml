@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-  package="za.co.elleson.docs" android:versionCode="31" android:versionName="0.4.23">
+  package="za.co.elleson.docs" android:versionCode="32" android:versionName="0.5.0">
   <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
   <uses-permission android:name="android.permission.INTERNET" />
   <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-  <application android:label="Elleson Docs" android:icon="@drawable/elleson_docs"
+  <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+  <application android:hardwareAccelerated="true" android:label="Elleson Docs" android:icon="@drawable/elleson_docs"
     android:usesCleartextTraffic="true" android:allowBackup="false"
     android:theme="@android:style/Theme.Material.Light.NoActionBar">
     <provider android:name=".CameraFileProvider" android:authorities="za.co.elleson.docs.camera"

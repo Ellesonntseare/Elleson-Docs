@@ -41,6 +41,17 @@ export async function renderWordPages(bytes, container, styles) {
   let rendered = bytes
   if (ink.length) { zip.file('word/document.xml',new XMLSerializer().serializeToString(xml)); rendered=await zip.generateAsync({type:'uint8array'}) }
   await window.docx.renderAsync(rendered, container, styles, {inWrapper:true,useBase64URL:true,renderComments:false,renderFootnotes:true,breakPages:true,ignoreLastRenderedPageBreak:false})
+  const colour=xml.getElementsByTagNameNS(ns,'background')[0]?.getAttributeNS(ns,'color')
+  const sections=xml.getElementsByTagNameNS(ns,'sectPr')
+  const edges=sections[sections.length-1]?.getElementsByTagNameNS(ns,'pgBorders')[0]
+  for(const p of container.querySelectorAll('section.docx')){
+    if(/^[a-f0-9]{6}$/i.test(colour))p.style.backgroundColor='#'+colour
+    const border=edges?.getElementsByTagNameNS(ns,'top')[0]
+    const stroke=border?.getAttributeNS(ns,'color')
+    if(/^[a-f0-9]{6}$/i.test(stroke)){
+      p.style.outline='1pt solid #'+stroke;p.style.outlineOffset='-16pt'
+    }
+  }
   // Use the PC's actual font bytes on both connected screens, instead of Android substitutes.
   if(location.hostname!=='appassets.androidplatform.net') {
     const containerParent=container.parentNode,containerNext=container.nextSibling,stylesParent=styles.parentNode,stylesNext=styles.nextSibling

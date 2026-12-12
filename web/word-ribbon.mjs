@@ -96,7 +96,7 @@ export function installWordRibbon(app) {
     if (!list.children.length) feedback.textContent = "Apply heading styles to show them here."
     structure.append(list, structureButton("Close", close))
   }
-  function control(label,fn){const b=document.createElement('button');b.textContent=label;b.onpointerdown=e=>e.preventDefault();b.onclick=safely(fn);controls.append(b)}
+  function control(label,fn){const b=document.createElement('button');b.title=label;b.setAttribute('aria-label',label);b.textContent=({Bold:'B',Italic:'I',Underline:'U','Paragraph styles':'Styles'})[label]||label;b.onpointerdown=e=>e.preventDefault();b.onclick=safely(fn);controls.append(b)}
   function select(label,values,fn){const input=document.createElement('select');input.setAttribute('aria-label',label);input.append(new Option(label,''),...values.map(([text,value])=>new Option(text,value)));input.onchange=safely(()=>{const v=input.value;if(v)return fn(v)});controls.append(input)}
   function tab(name){
     controls.replaceChildren();status.textContent=''

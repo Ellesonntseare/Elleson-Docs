@@ -101,7 +101,9 @@ export function replace(bytes, index, spanId, before, value, ocrRun, fontName, l
     if (Math.abs(dx) > .001) limits.push(((dx > 0 ? bounds[2] - 6 : bounds[0] + 6) - run.origin[0]) / dx)
     if (Math.abs(dy) > .001) limits.push(((dy > 0 ? bounds[3] - 6 : bounds[1] + 6) - run.origin[1]) / dy)
     const available = horizontal ? right - run.origin[0] : Math.min(...limits)
-    const paragraph = layout.paragraph === true
+    const autoFlow=layout.autoFlow===true&&!layout.paragraph&&horizontal&&!ocrRun&&(value.includes("\n")||widths.reduce((a,b)=>a+b,0)>available)
+    if(autoFlow)layout={...layout,lines:1,width:available,height:Math.min(bounds[3]-run.rect[1]-6,run.size*8)}
+    const paragraph = layout.paragraph === true || autoFlow
     let lines = [value], chosen = [run], lineWidth = available, lineHeight = run.size * 1.2
     if (paragraph) {
       if (!horizontal || ocrRun) throw new Error("Paragraph reflow currently requires horizontal digital text. Edit scanned or rotated lines individually.")

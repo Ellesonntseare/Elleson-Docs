@@ -36,7 +36,7 @@ test('productivity dialog creates reusable stamps and applies Word replacement',
   const page=await browser.newPage(),errors=[];page.on('pageerror',error=>errors.push(error.message))
   await page.goto(host.address+'/#owner='+host.owner)
   await clickTool(page, page.locator('#new-document'));await page.locator('#new-text').fill('Hello hello shello.');await clickTool(page, page.locator('#new-form button.primary'))
-  await page.locator('#file-title').filter({hasText:'Untitled.docx'}).waitFor()
+  await page.locator('.studio-head b').filter({hasText:'Untitled.docx'}).waitFor()
   await clickTool(page, page.locator("summary").filter({hasText:/^More$/}));await clickTool(page, page.locator('#document-extras'))
   await page.locator('#stamp-value').fill('RECEIVED');await clickTool(page, page.locator('#stamp-save'));assert.equal(await page.locator('#saved-stamps option').count(),2)
   await clickTool(page, page.getByText('Find and replace in Word',{exact:true}))

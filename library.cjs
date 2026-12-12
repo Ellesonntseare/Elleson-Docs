@@ -25,6 +25,13 @@ class DocumentLibrary {
       }
     }
     try { this.limit = Math.max(1, Math.min(100, JSON.parse(await fs.readFile(path.join(this.directory, "settings.json"), "utf8")).limit || 20)) } catch {}
+    if(!this.warning){
+      // Audit saved versions without deleting a damaged document or its recovery copy.
+      const files=new Set(await fs.readdir(this.directory).catch(()=>[]))
+      const missing=this.records.flatMap(r=>r.versions).filter(v=>!files.has(v.id+'.bin'))
+      if(missing.length)this.warning=missing.length+' saved versions are missing. Check Storage & backup.'
+      if(!missing.length&&this.records.some(r=>r.versions.length>this.limit))await this.trim()
+    }
   }
   list() {
     return this.records.map(({ versions, ...record }) => ({ ...record, versionCount: versions.length }))

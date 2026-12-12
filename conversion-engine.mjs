@@ -162,3 +162,4 @@ export async function rasterPdf(pdfjs, bytes, options, progress, check, preview)
     return options.target === 'compress' ? new Uint8Array(await output.save()) : outputs
   } finally { await task.destroy() }
 }
+export { PDFDocument }

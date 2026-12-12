@@ -41,7 +41,8 @@ import { installCompareView } from './compare-view.mjs'
 
 pdfjs.GlobalWorkerOptions.workerSrc = "/pdfjs/legacy/build/pdf.worker.mjs"
 const converter = installConverter(pdfjs)
-const sourceCache=createDocumentCache()
+const compactDevice=matchMedia('(pointer:coarse)').matches
+const sourceCache=createDocumentCache(compactDevice?16*1024*1024:48*1024*1024,compactDevice?3:6)
 const byId = id => document.getElementById(id)
 const $ = Object.fromEntries(Array.from(document.querySelectorAll("[id]"), item => [item.id, item]))
 const passwordDialog=document.createElement('dialog')
@@ -179,7 +180,14 @@ window.addEventListener('online',()=>{void refresh();void flushQueue()})
 try { openTabs = JSON.parse(sessionStorage.getItem("elleson-open-tabs") || "[]") } catch {}
 try { savedSignatures = JSON.parse(documentStorage.getItem("elleson-signatures") || "[]") } catch {}
 
-function status(message) { $.status.textContent = message }
+let statusTimeout
+function status(message) {
+  $.status.textContent=message
+  const footer=$.status.parentElement
+  clearTimeout(statusTimeout)
+  footer.classList.toggle('studio-alert',!!message&&!/^(Ready|PDF ready|View document|Tap text to edit)/.test(message))
+  statusTimeout=setTimeout(()=>footer.classList.remove('studio-alert'),3400)
+}
 const bookmarkKey = () => "elleson-bookmarks-" + (current?.libraryId || current?.id)
 function readBookmarks() {
   try { return JSON.parse(localStorage.getItem(bookmarkKey()) || "[]").filter(number => Number.isInteger(number) && number > 0) } catch { return [] }
@@ -569,7 +577,7 @@ async function drainQueue() {
       if (!queued) break
       try { await postJson("/api/edit/" + queued.document, queued.change) }
       catch (error) {
-        if (!error.status) break
+        if (!error.status || error.status===429 || error.status>=500 || error.status===401) break
         if (error.status === 409 && Object.hasOwn(error.problem || {}, "actual")) {
           conflictHistory.remember(queued.document,queued.change,error.problem.actual)
           if (sameValue(error.problem.actual, queued.change.value)) { /* Already received before this device restarted. */ }
@@ -643,9 +651,9 @@ async function loadPdf(id) {
   try {
     if (loadingTask) await loadingTask.destroy().catch(() => {})
     const sourceUrl = "/api/source/" + id + "?v=" + current.contentVersion
-    const localData = new Uint8Array((await sourceCache.load(id+':'+current.contentVersion,async()=>await (await request(sourceUrl)).arrayBuffer())).slice(0))
+    const localData = current.sourceBytes>4*1024*1024 && location.hostname!=="appassets.androidplatform.net" ? null : new Uint8Array((await sourceCache.load(id+':'+current.contentVersion,async()=>await (await request(sourceUrl)).arrayBuffer())).slice(0))
     const task = pdfjs.getDocument({
-      ...(localData ? { data: localData } : { url: sourceUrl }), httpHeaders: { Authorization: "Bearer " + credential },
+      ...(localData ? { data: localData } : { url: sourceUrl,rangeChunkSize:262144,disableAutoFetch:true,disableStream:true }), httpHeaders: { Authorization: "Bearer " + credential },
       cMapUrl: "/pdfjs/cmaps/", cMapPacked: true, standardFontDataUrl: "/pdfjs/standard_fonts/",
       wasmUrl: "/pdfjs/wasm/", isEvalSupported: false
     })
@@ -675,7 +683,7 @@ function createThumbnails() {
         thumbnail.width = Math.ceil(frame.width)
         thumbnail.height = Math.ceil(frame.height)
         await pdfPage.render({ canvas: thumbnail, viewport: frame, annotationMode: pdfjs.AnnotationMode.DISABLE }).promise
-        button.prepend(thumbnail)
+        if(!button.querySelector("canvas"))button.prepend(thumbnail)
       }).catch(() => {})
     }
   }, { root: $.pages })
@@ -711,7 +719,7 @@ async function renderPage() {
     const height = Math.max(160, $.stage.clientHeight - 42)
     const base = matchMedia("(max-width:600px)").matches ? Math.min(($.stage.clientWidth - 12) / natural.width, 2) : Math.min(width / natural.width, height / natural.height, 2)
     const frame = pdfPage.getViewport({ scale: base * zoom })
-    const pixelRatio = Math.min(devicePixelRatio || 1, 2, 2800 / Math.max(frame.width, frame.height))
+    const pixelRatio = Math.min(devicePixelRatio || 1, compactDevice?1.75:2, (compactDevice?2100:2800) / Math.max(frame.width, frame.height))
     const canvas = document.createElement("canvas")
     canvas.width = Math.ceil(frame.width * pixelRatio)
     canvas.height = Math.ceil(frame.height * pixelRatio)
@@ -734,6 +742,21 @@ async function renderPage() {
     target.height = ink.height = canvas.height
     target.getContext("2d").drawImage(canvas, 0, 0)
     pdfDetail.update(pdfPage,frame,pixelRatio)
+    if(number<source.numPages&&!navigator.connection?.saveData&&window.requestIdleCallback){
+      requestIdleCallback(async()=>{
+        if(sequence!==renderIndex||source!==pdf||document.hidden)return
+        try{
+          const next=await source.getPage(number+1)
+          if(sequence!==renderIndex||source!==pdf||document.hidden)return
+          const button=$.pages.children[number]
+          if(!button||button.querySelector('canvas'))return
+          const v=next.getViewport({scale:60/next.getViewport({scale:1}).width})
+          const c=document.createElement('canvas');c.width=Math.ceil(v.width);c.height=Math.ceil(v.height)
+          await next.render({canvas:c,viewport:v,annotationMode:pdfjs.AnnotationMode.DISABLE}).promise
+          if(button.isConnected&&!button.querySelector('canvas')){thumbnailObserver?.unobserve(button);button.prepend(c)}
+        }catch{}
+      })
+    }
     createFields(annotations)
     const layer = document.createElement("div")
     layer.className = "textLayer"
@@ -1054,13 +1077,21 @@ async function renderWord() {
   sheet.dataset.renderDocument = source.id
 }
 
+$['pdf-sheet'].addEventListener('dblclick',async e=>{
+  if(!pdf||!['edit','read'].includes(mode)||e.target.closest('input,button,textarea,select'))return
+  const {clientX:x,clientY:y}=e
+  if(mode==='read')setMode('edit')
+  await createTextTargets()
+  const target=[...$['pdf-text'].children].find(b=>{const r=b.getBoundingClientRect();return x>=r.left&&x<=r.right&&y>=r.top&&y<=r.bottom})
+  if(!$['replace-dialog'].open)target?.click()
+})
 async function createTextTargets() {
   if (!current || !viewport || mode !== "edit") return
   const id = current.id
   const number = viewport.page
   try {
     const { spans, version } = await (await request("/api/text/" + id + "/" + number)).json()
-    if (id !== current?.id || number !== viewport?.page || version !== current.contentVersion) return
+    if (mode!=="edit" || id !== current?.id || number !== viewport?.page || version !== current.contentVersion) return
     const buttons = spans.map(span => {
       const button = document.createElement("button")
       const a = viewport.convertToViewportPoint(...span.quad[0])
@@ -1077,6 +1108,8 @@ async function createTextTargets() {
         $.replacement.value = span.text
         $["replacement-font"].value = ""
         $["replacement-paragraph"].checked = false
+        const automatic=document.getElementById('auto-flow')
+        if(automatic)automatic.checked=typeof span.id!=='string'&&Math.abs(a[1]-b[1])<Math.abs(a[0]-b[0])
         $["replacement-lines"].value = "1"
         $["replacement-width"].value = ""
         $["replacement-height"].value = ""
@@ -1970,7 +2003,7 @@ $["preview-replacement"].addEventListener("click", async () => {
   } catch (error) { $["replacement-error"].textContent = error.message }
 })
 function replacementLayout() {
-  return { paragraph: $["replacement-paragraph"].checked, lines: Number($["replacement-lines"].value), width: Number($["replacement-width"].value) || undefined, height: Number($["replacement-height"].value) || undefined, spacing: Number($["replacement-spacing"].value), align: $["replacement-align"].value }
+  return { autoFlow: document.getElementById("auto-flow")?.checked===true, paragraph: $["replacement-paragraph"].checked, lines: Number($["replacement-lines"].value), width: Number($["replacement-width"].value) || undefined, height: Number($["replacement-height"].value) || undefined, spacing: Number($["replacement-spacing"].value), align: $["replacement-align"].value }
 }
 $["replacement-lines"].addEventListener("change", () => {
   if ($["replacement-paragraph"].checked) $.replacement.value = replacementRuns.slice(0, Number($["replacement-lines"].value)).map(span => span.text).join("\n")
@@ -2062,7 +2095,15 @@ window.addEventListener("elleson-open-file", event => void (async () => {
 
 })().catch(fail))
 void refresh().then(async () => { window.EllesonAndroid?.ready?.(); await tools.acceptPendingHandoff() }).catch(fail)
-setInterval(() => {if($.stage.dataset.navigating!=='true')void refresh()}, 500)
+let nextRefresh
+function pollWorkspace(){
+  clearTimeout(nextRefresh)
+  if(!document.hidden&&$.stage.dataset.navigating!=='true')void refresh()
+  nextRefresh=setTimeout(pollWorkspace,document.hidden?5000:500)
+}
+document.addEventListener('visibilitychange',pollWorkspace)
+window.addEventListener('online',()=>{void flushQueue();pollWorkspace()})
+nextRefresh=setTimeout(pollWorkspace,500)
 import { installCompactMenus } from './compact-menus.mjs'
 installCompactMenus()
 installDrawingSettings()
@@ -2096,3 +2137,6 @@ restyleMoreMenu()
 installQuickPen()
 
 installPictures(suiteApp)
+
+import {installStudio} from './studio.mjs'
+installStudio({...suiteApp,openSaved,downloadBytes,wordPageSizing,pdf:()=>pdf,zoom:()=>zoom,mode:()=>mode,selected:()=>selectedWordIndex,read:()=>readingView.active})

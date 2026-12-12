@@ -19,6 +19,19 @@ async function clickTool(page, locator, options) {
       }
     }
   }
+  if(await page.locator('.studio-top').count()&&!await locator.isVisible()&&await locator.count()===1&&!await page.locator('dialog[open]').count()){
+    const {id,label,mode}=await locator.evaluate(el=>({id:el.id,label:el.textContent.trim(),mode:el.dataset.mode}))
+    if(label==='More')return
+    if(mode==='pen')return page.locator('.studio-phone:visible,.studio-float:visible').first().getByRole('button',{name:'Draw',exact:true}).click()
+    const fileLabels={library:'Saved documents',save:'Save a copy','save-as':'Save as',open:'Open file','save-original':'Save',scan:'Scan pages'}
+    const file=fileLabels[id]||label==='Save as PDF'
+    const home=await page.locator('#welcome').isVisible()
+    if(home&&['library','new-document','scan','convert-files'].includes(id))return page.locator('[data-editorial-command="'+id+'"]').click()
+    if(home)await page.getByRole('button',{name:'More tools',exact:true}).click()
+    else if(await page.locator('.studio-head button:last-child').isVisible())await page.locator(file?'.studio-head button:first-child':'.studio-head button:last-child').click()
+    else await page.locator('.studio-tabs').getByRole('button',{name:file?'File':'Tools',exact:true}).click()
+    return page.locator('.studio-dialog').getByRole('button',{name:fileLabels[id]||label,exact:true}).click(options)
+  }
   const summary = locator.locator('xpath=ancestor::details[1]/summary')
   if (await summary.count() && !await locator.isVisible()) {
     await page.keyboard.press('Escape')

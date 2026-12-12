@@ -15,7 +15,7 @@ test('editorial Docs welcome and library use the real app without horizontal cli
    const palette=page.waitForResponse(r=>r.url().endsWith('/editorial-kit/styles/color/palettes/base.css'));
    await page.goto(host.address+'/#owner='+host.owner,{waitUntil:'domcontentloaded'});
    assert.match((await palette).headers()['content-type'],/text\/css/);
-   await page.getByRole('heading',{name:'Open a document'}).waitFor({timeout:22000});
+   await page.getByRole('heading',{name:'Your workspace'}).waitFor({timeout:22000});
    await page.waitForFunction(()=>!!customElements.get('wa-button'),null,{timeout:18000});
    const home=page.locator('#welcome');
    assert.equal(await home.getByRole('button',{name:'Open a file'}).count(),1);

@@ -13,6 +13,7 @@
   <script type="module" src="/editorial-kit/components/button/button.js"></script>
   <link rel="stylesheet" href="/editorial-workspace.css">
   <script type="module" src="/editorial-workspace.mjs"></script>
+  <link rel="stylesheet" href="/studio.css">
 </head>
 <body>
   <header class="app-header">
@@ -98,7 +99,7 @@
       <section id="welcome" class="welcome editorial-home" hidden>
         <div class="editorial-home-copy">
           <p class="editorial-overline">Elleson Docs / Workspace</p>
-          <h1>Open a document</h1>
+          <h1>Your workspace</h1>
           <p class="editorial-intro">Read, mark up, and edit PDFs, Word documents, and pictures in one workspace.</p>
           <wa-button type="button" variant="brand" data-editorial-command="welcome-open">Open a file</wa-button>
           <button id="welcome-open" class="primary" type="button">Open a file</button>
@@ -186,7 +187,7 @@
     <p id="original-font"></p>
     <form id="replace-text">
       <label>Replacement text <textarea id="replacement" rows="4" maxlength="2000"></textarea></label>
-      <label>Font <select id="replacement-font"><option value="">Keep original font</option><option>Helvetica</option><option>Times-Roman</option><option>Courier</option></select></label>
+      <label><input type="checkbox" id="auto-flow"> Wrap longer text automatically</label><label>Font <select id="replacement-font"><option value="">Keep original font</option><option>Helvetica</option><option>Times-Roman</option><option>Courier</option></select></label>
       <label class="flatten-choice"><input id="replacement-paragraph" type="checkbox"> Reflow a paragraph</label>
       <label>Consecutive text runs to replace<input id="replacement-lines" type="number" min="1" max="20" value="1"></label>
       <label>Text area width (points, blank keeps existing width)<input id="replacement-width" type="number" min="10"></label>

@@ -1,6 +1,6 @@
 {
   "name": "elleson-docs",
-  "version": "0.4.23",
+  "version": "0.5.0",
   "description": "Windows and Android document viewer and editor with live two-way editing",
   "main": "main.cjs",
   "scripts": {
@@ -41,7 +41,7 @@
   },
   "devDependencies": {
     "@electron/packager": "20.3.0",
-    "electron": "45.3.0",
+    "electron": "45.7.0",
     "esbuild": "0.28.2",
     "playwright": "1.65.0"
   },

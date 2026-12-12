@@ -27,6 +27,10 @@ async function start(port = 0, recoveryDirectory, onRestore) {
   const { fieldValues, sameValue, validFieldValue, setFieldValue } = await import('./pdf-fields.mjs')
   const {drawPdfInk}=await import('./ink-export.mjs')
   const web = express()
+  const certFile=process.env.ELLESON_DOCS_TLS_CERT,keyFile=process.env.ELLESON_DOCS_TLS_KEY
+  if(Boolean(certFile)!==Boolean(keyFile))throw Error('Provide both TLS certificate and private key.')
+  const tls=certFile?{cert:await fs.readFile(certFile),key:await fs.readFile(keyFile),minVersion:'TLSv1.2'}:null
+  const protocol=tls?'https://':'http://'
   const owner = token()
   const library = new DocumentLibrary(recoveryDirectory ? path.join(recoveryDirectory, "library") : null)
   await library.load()
@@ -62,6 +66,7 @@ async function start(port = 0, recoveryDirectory, onRestore) {
   let revision = 0
   let restoringWorkspace = Boolean(recoveryDirectory)
   let recognizing = false
+  let committedMetadata
   let checkpointQueue = Promise.resolve()
   let editQueue = Promise.resolve()
   const wordLayouts = new Map()
@@ -182,8 +187,8 @@ async function start(port = 0, recoveryDirectory, onRestore) {
     const invite = collaboration.invite(target.id)
     const addresses = Object.values(os.networkInterfaces()).flat()
       .filter(item => item?.family === "IPv4" && !item.internal && isLanAddress(item.address))
-      .map(item => "http://" + item.address + ":" + server.address().port + "/#collab=" + invite)
-    response.json({ addresses, local: "http://127.0.0.1:" + server.address().port + "/#collab=" + invite })
+      .map(item => protocol + item.address + ":" + server.address().port + "/#collab=" + invite)
+    response.json({ addresses, local: localUrl + "/#collab=" + invite })
   })
   web.get("/api/collab-room", (request, response) => {
     const target = requestDocument(request)
@@ -205,7 +210,7 @@ async function start(port = 0, recoveryDirectory, onRestore) {
     pairing = { code: crypto.randomBytes(4).toString("hex").toUpperCase(), until: Date.now() + 180000, attempts: 0 }
     const interfaces = Object.values(os.networkInterfaces()).flat()
     const addresses = interfaces.filter(item => item && item.family === "IPv4" && !item.internal)
-      .map(item => "http://" + item.address + ":" + server.address().port)
+      .map(item => protocol + item.address + ":" + server.address().port)
     response.json({ code: pairing.code, addresses })
   })
   web.post("/api/pair-request/approve", async (request, response) => {
@@ -411,6 +416,16 @@ async function start(port = 0, recoveryDirectory, onRestore) {
     if (current?.id !== request.params.id) return response.sendStatus(404)
     const bytes = current.word && (Object.keys(current.wordEdits).length || Object.keys(current.wordFormats).length)
       ? await saveWord(current.word, { ...current.wordEdits }, structuredClone(current.wordFormats)) : current.bytes
+    if(current.extension==='pdf'){
+      if(request.query.v!=null&&String(current.contentVersion)!==request.query.v)return response.sendStatus(409)
+      response.set('Accept-Ranges','bytes')
+      const ranges=request.range(bytes.length)
+      if(ranges===-1)return response.set('Content-Range','bytes */'+bytes.length).status(416).end()
+      if(Array.isArray(ranges)&&ranges.type==='bytes'&&ranges.length===1){
+        const {start,end}=ranges[0]
+        return response.status(206).set('Content-Range','bytes '+start+'-'+end+'/'+bytes.length).type('application/pdf').send(Buffer.from(bytes.subarray(start,end+1)))
+      }
+    }
     response.type(downloadMime[current.extension]).send(Buffer.from(bytes))
   })
   web.get("/api/text/:id/:page", async (request, response) => {
@@ -861,12 +876,18 @@ async function start(port = 0, recoveryDirectory, onRestore) {
   })
 
   const server = await new Promise((resolve, reject) => {
-    const listener = web.listen(port, "0.0.0.0", error => {
-      if (error) reject(error)
-      else resolve(listener)
-    })
+    const listener=tls?require('node:https').createServer(tls,web):require('node:http').createServer(web)
+    listener.once('error',reject)
+    listener.listen(port,'0.0.0.0',()=>resolve(listener))
   })
-  if (recoveryDirectory) require("./discovery.cjs").advertise(server)
+  // Electron stays on loopback. With TLS the LAN port accepts HTTPS only.
+  const local=tls?await new Promise((resolve,reject)=>{
+    const listener=web.listen(0,'127.0.0.1',()=>resolve(listener))
+    listener.once('error',reject)
+    server.once('close',()=>listener.close())
+  }):server
+  const localUrl='http://127.0.0.1:'+local.address().port
+  if (recoveryDirectory) require("./discovery.cjs").advertise(server,!!tls)
   if (recoveryDirectory) {
     try {
       let workspace
@@ -937,6 +958,7 @@ async function start(port = 0, recoveryDirectory, onRestore) {
     const metadata = JSON.stringify({ active: document?.id, documents: [...entries.map(entry => entry.metadata), ...failedTabs.values()] })
     checkpointQueue = checkpointQueue.catch(() => {}).then(async () => {
       await fs.mkdir(recoveryDirectory, { recursive: true })
+      if(committedMetadata===metadata)return
       for (const entry of entries) {
         const target = path.join(recoveryDirectory, entry.metadata.source)
         try { await fs.access(target) } catch {
@@ -946,6 +968,7 @@ async function start(port = 0, recoveryDirectory, onRestore) {
       await durableWrite(path.join(recoveryDirectory, "workspace.pending.json"), metadata)
       await fs.copyFile(path.join(recoveryDirectory, "workspace.json"), path.join(recoveryDirectory, "workspace.backup.json")).catch(error => { if (error.code !== "ENOENT") throw error })
       await fs.rename(path.join(recoveryDirectory, "workspace.pending.json"), path.join(recoveryDirectory, "workspace.json"))
+      committedMetadata=metadata
       // Retain the previous workspace's sources as well, so its recovery index remains usable.
       let backup = []
       try { backup = JSON.parse(await fs.readFile(path.join(recoveryDirectory, "workspace.backup.json"), "utf8")).documents || [] } catch {}
@@ -957,7 +980,7 @@ async function start(port = 0, recoveryDirectory, onRestore) {
 
   function snapshot(current) {
     return {
-      id: current.id, filename: current.filename, extension: current.extension, pages: current.pages, contentVersion: current.contentVersion, structureVersion: current.structureVersion || 0,
+      id: current.id, sourceBytes:current.bytes.length, filename: current.filename, extension: current.extension, pages: current.pages, contentVersion: current.contentVersion, structureVersion: current.structureVersion || 0,
       saveExtension: current.extension === "doc" && (Object.keys(current.wordEdits).length || Object.keys(current.wordFormats).length) ? "docx" : current.extension,
       marks: current.marks, fields: current.fields, originalFields: current.originalFields || {},
       canUndo: current.undo.length > 0, canRedo: current.redo.length > 0,
@@ -1061,7 +1084,7 @@ async function start(port = 0, recoveryDirectory, onRestore) {
     if (!current || typeof name !== "string" || !name.trim() || name.length > 180 || /[\\/:*?"<>|\u0000-\u001f]/.test(name) || path.extname(name).toLowerCase() !== "." + current.extension) throw new Error("Use a valid filename and keep its current extension.")
     current.filename = name.trim(); revision++; await checkpoint()
   }
-  return { server, owner, address: "http://127.0.0.1:" + server.address().port, maxBytes, open, exportFile, markSaved, renameDocument,
+  return { server, owner, address: localUrl, maxBytes, open, exportFile, markSaved, renameDocument,
     setWordRenderer: renderer=>{wordRenderer=renderer}, getDocument: () => document ? snapshot(document) : null }
 }
 

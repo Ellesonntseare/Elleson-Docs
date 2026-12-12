@@ -34,7 +34,7 @@ test("bundled standalone phone assets open, edit, save and recover without a PC"
     screen.on("pageerror", error => errors.push(error.message))
     if (process.env.DEBUG_OCR) { screen.on('console',message=>console.log('BROWSER',message.type(),message.text())); screen.on('requestfailed',request=>console.log('FAILED',request.url(),request.failure())); }
     await screen.goto("https://appassets.androidplatform.net/#owner=local")
-    await screen.getByRole("heading", { name: "Open a document" }).waitFor()
+    await screen.getByRole("heading", { name: "Your workspace" }).waitFor()
     const pdf = await PDFDocument.create()
     const page = pdf.addPage([400, 500])
     page.drawText("Offline document", { x: 40, y: 440, size: 18 })
@@ -85,7 +85,7 @@ test("bundled standalone phone assets open, edit, save and recover without a PC"
     await screen.evaluate(data => window.dispatchEvent(new CustomEvent("elleson-open-file", {
       detail: { name: "offline.docx", data }
     })), document.toString("base64"))
-    await screen.locator("#file-title").getByText("offline.docx", { exact: true }).waitFor()
+    await screen.locator(".studio-head b").getByText("offline.docx", { exact: true }).waitFor()
     const savedWord = await screen.evaluate(async () => {
       const { document } = await (await fetch("/api/state")).json()
       const edit = async change => {
@@ -128,7 +128,7 @@ test("bundled standalone phone assets open, edit, save and recover without a PC"
     await screen.screenshot({ path: path.resolve(__dirname, "../.build/offline-scan.png") })
     assert.equal(await screen.evaluate(() => document.body.scrollWidth), 390)
     await clickTool(screen, screen.locator("#scan-create"))
-    await screen.locator("#file-title").getByText("camera.pdf", { exact: true }).waitFor()
+    await screen.locator(".studio-head b").getByText("camera.pdf", { exact: true }).waitFor()
     assert.equal(await screen.evaluate(async () => (await (await fetch("/api/state")).json()).document.pages), 2)
     const perspective = await screen.evaluate(async data => {
       const bytes = Uint8Array.from(atob(data), char => char.charCodeAt(0)), file = new File([bytes], "perspective.png", { type: "image/png" })
@@ -148,7 +148,7 @@ test("bundled standalone phone assets open, edit, save and recover without a PC"
     })
     assert.match(recognized, /SCANNED DOCUMENT/i)
     await screen.locator('#file').setInputFiles({name:'Gallery.png',mimeType:'image/png',buffer:Buffer.from(photo,'base64')})
-    await screen.locator('#file-title').getByText('Gallery.pdf',{exact:true}).waitFor()
+    await screen.locator('.studio-head b').getByText('Gallery.pdf',{exact:true}).waitFor()
     const exportPicture=screen.waitForEvent('download')
     await clickTool(screen,screen.getByRole('button',{name:'Save as PDF',exact:true,includeHidden:true}))
     const picturePdf=await exportPicture

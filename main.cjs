@@ -116,7 +116,7 @@ else {
     }
     if (process.env.ELLESON_DOCS_TEST !== "1") {
       splash = new BrowserWindow({width:500,height:180,resizable:false,autoHideMenuBar:true,
-        title:"Elleson Docs",backgroundColor:"#edf4f0",webPreferences:{sandbox:true,contextIsolation:true}})
+        title:"Elleson Docs",backgroundColor:"#0c1625",webPreferences:{sandbox:true,contextIsolation:true}})
       splash.on("page-title-updated", event => event.preventDefault())
       void splash.loadFile(path.join(__dirname,"web","resume.html")).then(()=>{
         if(!splash.isDestroyed())splash.setTitle(progress)

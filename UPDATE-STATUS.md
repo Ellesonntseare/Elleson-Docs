@@ -1,3 +1,25 @@
+# Elleson Docs 0.5.0 — Studio preview
+
+Windows and Android share the navy and mint editor. The File menu includes open tabs and save commands. Tools has a searchable command list and workspace preferences. On a phone, tap Edit again to show the Word ribbon. Tap the file status for saving.
+
+- PDF supports double-click editing, automatic wrapping within a clear area, OCR and review before removing blank pages. Blank detection deliberately skips pages with annotations or text.
+- Word mail merge reads UTF-8 CSV headers and double-brace fields like {{Name}} and downloads a ZIP. Page and table styling creates a new DOCX. DOCX pagination depends on the document, its stored page breaks and available fonts.
+- A second reference can be a rendered PDF or the text of a DOCX. Long screenshots are sliced into A4 PDF pages. Android voice input uses the installed recognizer. Android app lock uses OS authentication, with device credentials available on supported phones. It is an app-wide lock, not separate encryption for individual files.
+- Windows supports version-checked PDF byte ranges. The viewer bounds the mobile cache, pre-renders an upcoming thumbnail and defers polling in the background. Recovery avoids duplicate checkpoints and retries transient edit failures. Library maintenance uses the configured version limit.
+
+## LAN transport
+
+For HTTPS, set both ELLESON_DOCS_TLS_CERT and ELLESON_DOCS_TLS_KEY to PEM paths before starting Windows. Use a certificate trusted by the phone with a matching IP subject alternative name. Electron uses a separate local loopback listener in this mode. Without the variables, LAN access continues to use HTTP on trusted networks. No certificate is bundled.
+
+## Android installations
+
+Use scripts/build-android.ps1 with -SideBySide to build za.co.elleson.docs.studio. This separate package has its own storage and signing identity. Transfer saved documents through exported files. Retain the original package and signing material for any existing private data.
+
+## Validation
+
+The Studio browser tests exercise range responses, blank review, PDF editing, filter tools, multi-run mail merge placeholders and CSV parsing. Older end-to-end tests for retired menus still need migration. Physical camera, biometric, dictation and cross-device scenarios need separate checks.
+
+
 # Elleson Docs 0.4.23
 
 - Files searches saved PDF and Word content, with tags and file filters.

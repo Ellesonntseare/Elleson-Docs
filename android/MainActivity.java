@@ -35,7 +35,7 @@ import java.nio.charset.StandardCharsets;
 public final class MainActivity extends Activity {
     private static final int PICK_FILE = 10;
     private static final int SAVE_FILE = 11;
-    private static final int GREEN = Color.rgb(21, 82, 62);
+    private static final int GREEN = Color.rgb(12, 22, 37);
     private LinearLayout root;
     private WebView viewer;
     private String origin;
@@ -53,13 +53,66 @@ public final class MainActivity extends Activity {
     private Uri pendingSource;
     private static final String LOCAL_ORIGIN = "https://appassets.androidplatform.net";
 
+
+    private boolean lockEnabled() { return getPreferences(MODE_PRIVATE).getBoolean("studioLock",false); }
+    private android.os.CancellationSignal prompt;
+    private boolean foreground;
+    private WebView dictationTarget;
+    private String speechOrigin;
+    private void lockSurface() {
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        root.setVisibility(android.view.View.INVISIBLE);
+    }
+    @Override protected void onStart() {
+        super.onStart(); foreground=true;
+        if(lockEnabled()){lockSurface();authenticate(false);}
+    }
+    @Override protected void onStop(){
+        foreground=false;
+        if(lockEnabled())lockSurface();
+        if(prompt!=null){android.os.CancellationSignal old=prompt;prompt=null;old.cancel();}
+        super.onStop();
+    }
+    private void authenticate(final boolean configuring){
+        if(!foreground||prompt!=null)return;
+        if(android.os.Build.VERSION.SDK_INT<28){
+            Toast.makeText(this,"Biometric lock requires Android 9 or later.",Toast.LENGTH_LONG).show();return;
+        }
+        final boolean wasLocked=lockEnabled();
+        android.hardware.biometrics.BiometricPrompt.Builder builder=new android.hardware.biometrics.BiometricPrompt.Builder(this)
+            .setTitle(configuring?(wasLocked?"Disable Elleson Docs lock":"Enable Elleson Docs lock"):"Unlock Elleson Docs");
+        if(android.os.Build.VERSION.SDK_INT>=30)builder.setAllowedAuthenticators(android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_STRONG|android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL);
+        else if(android.os.Build.VERSION.SDK_INT>=29)builder.setDeviceCredentialAllowed(true);
+        else builder.setNegativeButton("Cancel",getMainExecutor(),(d,i)->{prompt=null;if(!configuring)finish();});
+        final android.os.CancellationSignal signal=new android.os.CancellationSignal();
+        prompt=signal;
+        builder.build().authenticate(signal,getMainExecutor(),new android.hardware.biometrics.BiometricPrompt.AuthenticationCallback(){
+            @Override public void onAuthenticationSucceeded(android.hardware.biometrics.BiometricPrompt.AuthenticationResult result){
+                if(!foreground||prompt!=signal)return;
+                prompt=null;
+                if(configuring){
+                    getPreferences(MODE_PRIVATE).edit().putBoolean("studioLock",!wasLocked).apply();
+                    Toast.makeText(MainActivity.this,wasLocked?"App lock off":"App lock on",Toast.LENGTH_SHORT).show();
+                }
+                if(lockEnabled())getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+                else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+                root.setVisibility(android.view.View.VISIBLE);
+            }
+            @Override public void onAuthenticationError(int code,CharSequence message){
+                if(prompt!=signal)return;
+                prompt=null;
+                if(!configuring)finish();
+                else Toast.makeText(MainActivity.this,message,Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
     @Override public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().setStatusBarColor(GREEN);
         getWindow().setNavigationBarColor(GREEN);
         root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.rgb(243, 247, 243));
+        root.setBackgroundColor(GREEN);
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             if (android.os.Build.VERSION.SDK_INT >= 35) {
                 android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime());
@@ -68,7 +121,7 @@ public final class MainActivity extends Activity {
             }
             return insets;
         });
-        setContentView(root);
+        setContentView(root);if(lockEnabled())lockSurface();
         incomingDocument = documentFromIntent(getIntent());
         if (incomingDocument != null) loadViewer(LOCAL_ORIGIN);
         else {
@@ -151,15 +204,15 @@ public final class MainActivity extends Activity {
         TextView title = new TextView(this);
         title.setText("Elleson Docs");
         title.setTextSize(28);
-        title.setTextColor(GREEN);
+        title.setTextColor(Color.WHITE);
         content.addView(title);
         Button local = new Button(this);
         local.setText("Open documents on phone");
         local.setOnClickListener(view -> loadViewer(LOCAL_ORIGIN));
         content.addView(local);
         TextView help = new TextView(this);
-        help.setText("The app connects to a PC on your Wi-Fi automatically. No codes or approval prompts are needed. You can also enter an address manually.");
-        help.setTextSize(16);
+        help.setText("Find your PC on the same Wi-Fi, then approve the connection on Windows. You can also enter the address manually.");
+        help.setTextSize(16);help.setTextColor(Color.rgb(181,198,219));
         help.setPadding(0, dp(12), 0, dp(16));
         content.addView(help);
         LinearLayout discovered = new LinearLayout(this);
@@ -168,7 +221,7 @@ public final class MainActivity extends Activity {
         Button search = new Button(this); search.setText("Find PCs on Wi-Fi"); content.addView(search);
         search.setOnClickListener(view -> discoverPCs(discovered, search));
         EditText address = new EditText(this);
-        address.setHint("PC address");
+        address.setHint("PC address");address.setTextColor(Color.WHITE);address.setHintTextColor(Color.LTGRAY);
         address.setContentDescription("PC address");
         address.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         address.setSingleLine();
@@ -178,7 +231,7 @@ public final class MainActivity extends Activity {
         connect.setText("Continue");
         connect.setOnClickListener(view -> {
             String entered = address.getText().toString().trim();
-            if (!entered.startsWith("http://")) entered = "http://" + entered;
+            if (!entered.startsWith("http://") && !entered.startsWith("https://")) entered = "http://" + entered;
             Uri parsed = Uri.parse(entered);
             String host = parsed.getHost();
             if (!localAddress(host) || parsed.getPort() < 1 || parsed.getPort() > 65535
@@ -187,7 +240,7 @@ public final class MainActivity extends Activity {
                 address.setError("Enter the local IPv4 address and port shown on the PC.");
                 return;
             }
-            String confirmed = "http://" + host + ":" + parsed.getPort();
+            String confirmed = parsed.getScheme()+"://" + host + ":" + parsed.getPort();
             getPreferences(MODE_PRIVATE).edit().putString("address", confirmed).apply();
             ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(address.getWindowToken(), 0);
             loadViewer(confirmed);
@@ -213,7 +266,7 @@ public final class MainActivity extends Activity {
                             org.json.JSONObject data = new org.json.JSONObject(new String(packet.getData(), 0, packet.getLength(), StandardCharsets.UTF_8));
                             String ip = packet.getAddress().getHostAddress(); int port = data.optInt("port");
                             if (!"elleson-docs".equals(data.optString("service")) || !localAddress(ip) || port < 1 || port > 65535) continue;
-                            String address = "http://" + ip + ":" + port;
+                            String address = (data.optBoolean("secure") ? "https://" : "http://") + ip + ":" + port;
                             if (!found.add(address)) continue;
                             String name = data.optString("name", "PC");
                             final boolean firstPC = found.size() == 1;
@@ -346,6 +399,20 @@ public final class MainActivity extends Activity {
         runOnUiThread(() -> { if (viewer != null) viewer.evaluateJavascript("window.dispatchEvent(new CustomEvent('elleson-update-status',{detail:" + org.json.JSONObject.quote(message) + "}))", null); });
     }
     public final class ExportBridge {
+        @JavascriptInterface public void configureLock(){
+            runOnUiThread(()->{if(LOCAL_ORIGIN.equals(origin))authenticate(true);
+                else Toast.makeText(MainActivity.this,"Configure app lock in the on-phone workspace.",Toast.LENGTH_LONG).show();});
+        }
+        @JavascriptInterface public void dictate(){
+            runOnUiThread(()->{
+                if(viewer==null||!foreground||!root.isShown())return;
+                android.content.Intent intent=new android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                intent.putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                intent.putExtra(android.speech.RecognizerIntent.EXTRA_PREFER_OFFLINE,true);
+                dictationTarget=viewer;speechOrigin=origin;
+                try{startActivityForResult(intent,73);}catch(android.content.ActivityNotFoundException ex){dictationTarget=null;Toast.makeText(MainActivity.this,"Use the keyboard microphone to dictate.",Toast.LENGTH_LONG).show();}
+            });
+        }
         @JavascriptInterface public String appVersion() {
             try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; }
             catch (Exception error) { return "0.4.10"; }
@@ -353,7 +420,7 @@ public final class MainActivity extends Activity {
         private boolean localUpdate(String address) {
             if(address==null||LOCAL_ORIGIN.equals(origin))return false;
             Uri uri=Uri.parse(address);
-            return matchesOrigin(uri)&&"http".equals(uri.getScheme())&&"/api/local-update/android.apk".equals(uri.getPath())&&uri.getQuery()==null&&uri.getFragment()==null;
+            return matchesOrigin(uri)&&!LOCAL_ORIGIN.equals(origin)&&"/api/local-update/android.apk".equals(uri.getPath())&&uri.getQuery()==null&&uri.getFragment()==null;
         }
         @JavascriptInterface public void installUpdate(String address, String digest) {
             if (updateDownloading) return;
@@ -540,6 +607,14 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if(request==73){
+            final WebView target=dictationTarget;dictationTarget=null;
+            if(result==RESULT_OK&&data!=null&&target!=null&&target==viewer&&java.util.Objects.equals(speechOrigin,origin)){
+                java.util.ArrayList<String> words=data.getStringArrayListExtra(android.speech.RecognizerIntent.EXTRA_RESULTS);
+                if(words!=null&&!words.isEmpty())target.evaluateJavascript("window.studioSpeech?.("+org.json.JSONObject.quote(words.get(0))+")",null);
+            }
+            return;
+        }
         if (request == PICK_FILE && fileCallback != null) {
             Uri selected = result == RESULT_OK ? cameraUri != null ? cameraUri : data != null ? data.getData() : null : null;
             if (selected != null && cameraUri == null) {

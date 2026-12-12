@@ -2,7 +2,8 @@ param(
   [Parameter(Mandatory)][string]$Jdk,
   [Parameter(Mandatory)][string]$BuildTools,
   [Parameter(Mandatory)][string]$AndroidJar,
-  [Parameter(Mandatory)][string]$Output
+  [Parameter(Mandatory)][string]$Output,
+  [switch]$SideBySide
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
@@ -20,12 +21,22 @@ function Invoke-Build([string]$Program, [string[]]$Arguments) {
 $drawable = (New-Item -ItemType Directory -Force "$stage/res/drawable").FullName
 $classes = (New-Item -ItemType Directory "$stage/classes").FullName
 $dex = (New-Item -ItemType Directory "$stage/dex").FullName
+$manifest="$repo/android/AndroidManifest.xml"
+$sourceFolder="$repo/android"
+if($SideBySide){
+  $sourceFolder=(New-Item -ItemType Directory "$stage/studio").FullName
+  $manifest="$sourceFolder/AndroidManifest.xml"
+  (Get-Content "$repo/android/AndroidManifest.xml" -Raw).Replace('za.co.elleson.docs','za.co.elleson.docs.studio').Replace('android:label="Elleson Docs"','android:label="Elleson Docs Studio"') | Set-Content $manifest
+  Get-ChildItem "$repo/android" -Filter '*.java' | ForEach-Object {
+    (Get-Content $_.FullName -Raw).Replace('za.co.elleson.docs','za.co.elleson.docs.studio') | Set-Content (Join-Path $sourceFolder $_.Name)
+  }
+}
 Invoke-Build 'node' @("$repo/scripts/build-offline.mjs")
 Copy-Item -LiteralPath "$repo/.build/android-assets" -Destination "$stage/assets" -Recurse
 Invoke-Build 'python' @('-c', 'from PIL import Image; import sys; Image.open(sys.argv[1]).resize((192, 192), Image.Resampling.LANCZOS).save(sys.argv[2])', "$repo/web/logo.png", "$drawable/elleson_docs.png")
 Invoke-Build "$BuildTools/aapt2.exe" @('compile', '--dir', "$stage/res", '-o', "$stage/res.zip")
-Invoke-Build "$BuildTools/aapt2.exe" @('link', '--manifest', "$repo/android/AndroidManifest.xml", '--min-sdk-version', '26', '--target-sdk-version', '35', '-I', $AndroidJar, '-o', "$stage/unsigned.apk", "$stage/res.zip")
-$javaSources = @(Get-ChildItem -LiteralPath "$repo/android" -Filter '*.java' | Select-Object -ExpandProperty FullName)
+Invoke-Build "$BuildTools/aapt2.exe" @('link', '--manifest', $manifest, '--min-sdk-version', '26', '--target-sdk-version', '35', '-I', $AndroidJar, '-o', "$stage/unsigned.apk", "$stage/res.zip")
+$javaSources = @(Get-ChildItem -LiteralPath $sourceFolder -Filter '*.java' | Select-Object -ExpandProperty FullName)
 Invoke-Build "$Jdk/bin/javac.exe" (@('--release', '8', '-cp', $AndroidJar, '-d', $classes) + $javaSources)
 $javaClasses = @(Get-ChildItem -LiteralPath $classes -Recurse -Filter '*.class' | Select-Object -ExpandProperty FullName)
 Invoke-Build "$BuildTools/d8.bat" (@('--min-api', '26', '--lib', $AndroidJar, '--output', $dex) + $javaClasses)
